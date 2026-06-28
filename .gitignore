@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+build/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.classpath
+*.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build output
+/out/
+
+# Local test server (Paper/vanilla jars, world data, logs, RCON password/secrets)
+/test-server/

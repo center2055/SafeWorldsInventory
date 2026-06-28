@@ -1,0 +1,69 @@
+name: SafeWorldsInventory
+version: '${version}'
+main: dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin
+api-version: '1.21'
+folia-supported: true
+authors: [center2055]
+description: >-
+  Safe, opt-in alternative to per-world inventory separation. Does absolutely
+  nothing until an admin explicitly enables and configures isolation. Never edits
+  vanilla playerdata, never deletes saved inventory data automatically.
+website: https://github.com/center2055/SafeWorldsInventory
+
+commands:
+  swi:
+    description: SafeWorldsInventory administration command.
+    usage: |
+      /swi - open the admin GUI
+      /swi status | panic | reload | backup | worlds
+      /swi createworld <name> <environment> <type>
+      /swi deleteworld <name>
+      /swi isolate <world> <group> [--confirm]
+      /swi unisolate <world>
+      /swi group create|delete|assign|unassign ...
+      /swi restore <player> <group> <backup-id>
+      /swi debug <player>
+    aliases: [safeworldsinventory, safeworlds, safeinv]
+    permission: safeworldsinventory.gui
+
+permissions:
+  safeworldsinventory.admin:
+    description: Grants every SafeWorldsInventory permission.
+    default: op
+    children:
+      safeworldsinventory.gui: true
+      safeworldsinventory.worlds: true
+      safeworldsinventory.createworld: true
+      safeworldsinventory.deleteworld: true
+      safeworldsinventory.groups: true
+      safeworldsinventory.isolate: true
+      safeworldsinventory.restore: true
+      safeworldsinventory.panic: true
+      safeworldsinventory.debug: true
+  safeworldsinventory.gui:
+    description: Open the SafeWorldsInventory GUI and run /swi, /swi status.
+    default: op
+  safeworldsinventory.worlds:
+    description: List worlds and their inventory groups.
+    default: op
+  safeworldsinventory.createworld:
+    description: Create new worlds.
+    default: op
+  safeworldsinventory.deleteworld:
+    description: Delete worlds (with confirmation).
+    default: op
+  safeworldsinventory.groups:
+    description: Manage inventory groups and world/group assignments.
+    default: op
+  safeworldsinventory.isolate:
+    description: Isolate or un-isolate worlds.
+    default: op
+  safeworldsinventory.restore:
+    description: Restore saved player inventory backups.
+    default: op
+  safeworldsinventory.panic:
+    description: Toggle panic mode (instantly disables all switching).
+    default: op
+  safeworldsinventory.debug:
+    description: View debug information for a player.
+    default: op

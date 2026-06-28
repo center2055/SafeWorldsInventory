@@ -1,0 +1,103 @@
+# =====================================================================
+# SafeWorldsInventory configuration
+# ---------------------------------------------------------------------
+# CORE PRINCIPLE: installing this plugin changes NOTHING.
+# With `enabled: false` (the default) the plugin is completely passive:
+#   - no inventories are changed
+#   - no worlds are isolated
+#   - no vanilla playerdata is touched
+#   - no imports / migrations happen
+# Inventory separation only begins after an admin enables the plugin AND
+# isolates at least one world. Every setting below is also editable from
+# the in-game GUI (/swi -> Settings); you should not need to hand-edit
+# this file for normal use.
+# =====================================================================
+
+# Master switch. While false the plugin does nothing to inventories.
+enabled: false
+
+# Panic mode: instantly disables ALL inventory switching without deleting
+# data. Toggle with /swi panic. While true the plugin is passive even if
+# `enabled` is true.
+panic-mode: false
+
+# The name of the group used by every world that is NOT explicitly isolated.
+default-group: "default"
+
+# Maps a world name -> inventory group name.
+# Worlds NOT listed here belong to `default-group`.
+# This map is empty by default, which means: nothing is isolated.
+world-groups: {}
+# Example after admin configuration:
+# world-groups:
+#   creative: "creative"
+#   minigames: "minigames"
+
+# Group definitions. The default group is protected and cannot be deleted.
+groups:
+  default:
+    display-name: "Default"
+    protected: true
+
+# Which pieces of player state are SEPARATED per group. A value of `true`
+# means that data is saved/loaded when crossing a group boundary; `false`
+# means it stays shared (the plugin never touches it).
+# Turning a toggle on only affects future saves/loads -- it never resets
+# or destroys a player's current value.
+separate:
+  inventory: true
+  armor: true
+  offhand: true
+  selected-slot: true
+  ender-chest: true
+  xp: true
+  health: true
+  hunger: true
+  saturation: true
+  potion-effects: true
+  gamemode: true
+  # Advanced: only restores a position WITHIN the same world (never teleports
+  # across worlds). Off by default because per-world spawn separation cannot be
+  # done safely via world-change events.
+  location: false
+
+first-entry-behavior:
+  # What happens the first time a player enters an isolated group that has
+  # no saved data for them yet:
+  #   EMPTY                = the new group starts empty
+  #   CLONE_CURRENT        = copy the player's current inventory into the new group
+  #   REQUIRE_ADMIN_CHOICE = do not activate isolation until an admin picks
+  #                          EMPTY or CLONE_CURRENT in the GUI (safest default)
+  default: "REQUIRE_ADMIN_CHOICE"
+
+safety:
+  backup-before-enable: true
+  backup-before-world-delete: true
+  backup-before-group-change: true
+  atomic-writes: true
+  max-backups-per-player-group: 10
+  refuse-suspicious-empty-overwrite: true
+  disable-switching-on-storage-error: true
+  keep-data-on-unisolate: true
+  keep-data-on-group-delete: true
+  require-gui-confirmation: true
+
+world-management:
+  allow-world-create: true
+  allow-world-delete: true
+  unload-world-before-delete: true
+  refuse-delete-if-players-inside: true
+  refuse-delete-default-worlds: true
+  protected-worlds:
+    - "world"
+    - "world_nether"
+    - "world_the_end"
+
+storage:
+  type: "yaml"
+  # Future-ready: a sqlite backend can be added later without changing the
+  # on-disk YAML layout described in the documentation.
+  autosave-on-quit: true
+  save-on-plugin-disable: true
+
+debug: false

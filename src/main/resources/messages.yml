@@ -1,0 +1,114 @@
+# All player-facing text. Uses '&' colour codes (Adventure legacy format).
+# Placeholders look like {name}, {world}, {group}, etc.
+prefix: "&8[&bSWI&8]&r "
+
+general:
+  no-permission: "&cYou do not have permission to do that."
+  players-only: "&cThis action can only be performed by a player."
+  unknown-subcommand: "&cUnknown subcommand. Use &f/swi&c for the GUI or &f/swi status&c."
+  reloaded: "&aConfiguration reloaded safely."
+  not-enabled: "&7The plugin is currently &cDISABLED&7. Inventory switching is passive."
+  enabled-now: "&aInventory separation is now &2ENABLED&a."
+  disabled-now: "&7Inventory separation is now &cDISABLED&7."
+  invalid-number: "&cThat is not a valid number."
+
+panic:
+  enabled: "&4&lPANIC MODE ENABLED&r &7- all inventory switching is now stopped. No data was deleted."
+  disabled: "&aPanic mode disabled. Inventory switching resumes (if the plugin is enabled)."
+  active-warning: "&cPanic mode is active. Inventory switching is suspended."
+
+status:
+  header: "&8&m----&r &bSafeWorldsInventory &8&m----"
+  enabled: "&7Enabled: {value}"
+  panic: "&7Panic mode: {value}"
+  platform: "&7Platform: &f{platform}"
+  loaded-worlds: "&7Loaded worlds: &f{count}"
+  isolated-worlds: "&7Isolated worlds: &f{count}"
+  groups: "&7Groups: &f{count}"
+  default-group: "&7Default group: &f{group}"
+  online-players: "&7Online players: &f{count}"
+
+backup:
+  starting: "&7Creating a full backup of plugin data..."
+  done: "&aBackup created: &f{path}"
+  failed: "&cBackup failed: {error}"
+  before-enable: "&7Safety backup created before enabling isolation: &f{path}"
+
+worlds:
+  header: "&8&m----&r &bWorlds &8&m----"
+  line: "&7- &f{world} &8(&7{environment}&8) &7group=&b{group} &7players=&f{players}{isolated}"
+  isolated-tag: " &a[isolated]"
+  not-found: "&cWorld '{world}' is not loaded or does not exist."
+  teleported: "&aTeleported to the spawn of &f{world}&a."
+  tp-usage: "&cUsage: /swi tp <world>"
+
+createworld:
+  disabled: "&cWorld creation is disabled in the config."
+  invalid-name: "&cInvalid world name. Use only letters, numbers, '_' and '-'."
+  already-exists: "&cA world (or folder) named '{world}' already exists."
+  invalid-environment: "&cInvalid environment. Use NORMAL, NETHER or THE_END."
+  invalid-type: "&cInvalid world type. Use NORMAL, FLAT, LARGE_BIOMES or AMPLIFIED."
+  creating: "&7Creating world '{world}' ({environment}/{type})... this may take a moment."
+  created: "&aWorld '{world}' created. It uses the &f{group}&a group and was NOT isolated automatically."
+  failed: "&cWorld creation failed: {error}"
+
+deleteworld:
+  disabled: "&cWorld deletion is disabled in the config."
+  protected: "&cWorld '{world}' is protected and cannot be deleted."
+  default-world: "&cWorld '{world}' is a default/primary world and cannot be deleted."
+  players-inside: "&cWorld '{world}' has {count} player(s) inside. Move them out first."
+  confirm-needed: "&eType &f/swi deleteworld {world} confirm&e or use the GUI to confirm deletion."
+  confirm-prompt: "&c&lThis will permanently delete the world folder for '{world}'. Inventory data is kept."
+  unloading: "&7Unloading world '{world}'..."
+  deleting: "&7Deleting world folder for '{world}'..."
+  deleted: "&aWorld '{world}' deleted. Inventory group data was preserved."
+  failed: "&cWorld deletion failed: {error}. Config left unchanged."
+  not-loaded: "&cWorld '{world}' is not loaded; only loaded worlds can be deleted safely."
+
+isolate:
+  usage: "&cUsage: /swi isolate <world> <group> [--confirm]"
+  world-not-found: "&cWorld '{world}' is not loaded."
+  already: "&7World '{world}' is already in group '{group}'."
+  confirm-needed: "&eIsolating '{world}' into group '{group}'. Re-run with &f--confirm&e or use the GUI."
+  done: "&aWorld '{world}' is now isolated into group '{group}'. A safety backup was created."
+  reverted: "&aWorld '{world}' returned to the default group. Saved group data was kept."
+  not-isolated: "&7World '{world}' is already in the default group."
+  require-admin-choice: "&eGroup '{group}' uses REQUIRE_ADMIN_CHOICE. Open the GUI to pick EMPTY or CLONE_CURRENT before isolation activates."
+
+group:
+  usage: "&cUsage: /swi group <create|delete|assign|unassign> ..."
+  created: "&aGroup '{group}' created."
+  exists: "&cGroup '{group}' already exists."
+  deleted-mapping: "&aGroup mapping '{group}' removed. Saved player data was kept."
+  in-use: "&cGroup '{group}' is still assigned to {count} world(s). Unassign them first."
+  protected: "&cGroup '{group}' is protected and cannot be deleted."
+  not-found: "&cGroup '{group}' does not exist."
+  assigned: "&aWorld '{world}' assigned to group '{group}'."
+  unassigned: "&aWorld '{world}' returned to the default group."
+
+restore:
+  usage: "&cUsage: /swi restore <player> <group> <backup-id>"
+  player-not-found: "&cPlayer '{player}' was not found (must be online to restore live)."
+  no-backup: "&cNo backup '{id}' found for player {player} in group {group}."
+  confirm: "&eRestoring backup will overwrite the player's current {group} data. A safety copy is taken first."
+  done: "&aRestored backup '{id}' for {player} ({group})."
+  failed: "&cRestore failed: {error}. The player's current inventory was not changed."
+
+debug:
+  header: "&8&m----&r &bDebug: {player} &8&m----"
+  world: "&7Current world: &f{world}"
+  group: "&7Current group: &f{group}"
+  has-data: "&7Saved data for this group: {value}"
+  last-save: "&7Last save: &f{value}"
+  last-load: "&7Last load: &f{value}"
+  player-offline: "&cPlayer '{player}' is offline."
+
+switching:
+  error-fail-closed: "&cAn error occurred loading your inventory for this world; your current items were kept. An admin has been notified."
+  storage-error-disabled: "&4A storage error occurred. Inventory switching has been suspended (panic) to protect your data."
+
+gui:
+  confirm: "&aConfirm"
+  cancel: "&cCancel"
+  back: "&7Back"
+  no-permission-item: "&cYou cannot use this."
