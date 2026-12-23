@@ -7,7 +7,7 @@ Installing it changes nothing: every world keeps sharing one inventory until you
 - **Groups.** Worlds in the same group share an inventory, all others stay on the default one. So `creative` can be on its own while `event_1` and `event_2` share.
 - **You choose what is separated:** inventory, armor, offhand, selected slot, ender chest, XP, health, hunger, saturation, potion effects, gamemode and optionally the last position.
 - **Empty or clone.** On their first visit, players start with nothing or with a copy of what they carry.
-- **Everything in one menu.** `/swi` opens a GUI for worlds, groups and all settings. Every action also has a command.
+- **Everything in one menu.** `/swi` opens a GUI for worlds, groups and all settings. Worlds, groups and backups also have commands.
 - **Real Folia support**, tested on Folia 1.21.11 and 26.3.
 - **Create and delete worlds** (normal, nether, end, flat, void) on Paper and Purpur.
 - **Minecraft 1.21.1 to 26.x.** One jar for every version, no dependencies.
