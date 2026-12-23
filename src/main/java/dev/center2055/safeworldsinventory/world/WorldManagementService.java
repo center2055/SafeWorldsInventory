@@ -4,7 +4,10 @@ import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
 import dev.center2055.safeworldsinventory.backup.BackupService;
 import dev.center2055.safeworldsinventory.config.ConfigManager;
 import dev.center2055.safeworldsinventory.config.WorldManagementSettings;
+import dev.center2055.safeworldsinventory.group.WorldGroupService;
 import dev.center2055.safeworldsinventory.platform.PlatformScheduler;
+import dev.center2055.safeworldsinventory.util.AtomicFiles;
+import dev.center2055.safeworldsinventory.util.Names;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -20,13 +23,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
+import java.util.logging.Level;
 import java.util.stream.Stream;
 
 /**
- * Creates and deletes worlds using only Bukkit/Paper APIs. All world operations
- * are scheduled on the global/main context so they are safe on Folia.
+ * Creates and deletes worlds using only Bukkit/Paper APIs. Folia cannot create or unload worlds
+ * while it is running, so both are refused there.
  *
  * <p>Created worlds are recorded in {@code data/worlds/worlds.yml} so they can be
  * re-loaded on the next startup. Created worlds are NEVER isolated automatically.
@@ -34,40 +38,44 @@ import java.util.stream.Stream;
  */
 public final class WorldManagementService {
 
-    private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]{1,48}");
-
     private final SafeWorldsInventoryPlugin plugin;
     private final ConfigManager config;
     private final PlatformScheduler scheduler;
     private final BackupService backupService;
+    private final WorldGroupService groups;
     private final File worldsFile;
 
     public WorldManagementService(SafeWorldsInventoryPlugin plugin, ConfigManager config,
-                                  PlatformScheduler scheduler, BackupService backupService) {
+                                  PlatformScheduler scheduler, BackupService backupService,
+                                  WorldGroupService groups) {
         this.plugin = plugin;
         this.config = config;
         this.scheduler = scheduler;
         this.backupService = backupService;
+        this.groups = groups;
         this.worldsFile = new File(plugin.getDataFolder(), "data/worlds/worlds.yml");
     }
 
-    /**
-     * Teleport a player to a world's spawn, scheduled on the player's owning
-     * thread (entity scheduler on Folia / main on Paper). Returns false if the
-     * world is not loaded.
-     */
-    public boolean teleportToSpawn(Player player, String worldName) {
-        World world = Bukkit.getWorld(worldName);
-        if (world == null) {
-            return false;
-        }
-        Location spawn = world.getSpawnLocation();
-        scheduler.runAtEntity(player, () -> player.teleportAsync(spawn), () -> {
-        });
-        return true;
+    /** Whether this server can create and delete worlds at runtime. */
+    public boolean isSupported() {
+        return !scheduler.isFolia();
     }
 
-    public enum CreateResult { OK, DISABLED, INVALID_NAME, EXISTS, INVALID_ENVIRONMENT, INVALID_TYPE, FAILED }
+    /** Teleport a player to a world's spawn and report whether it worked. */
+    public void teleportToSpawn(Player player, String worldName, Consumer<Boolean> callback) {
+        World world = Bukkit.getWorld(worldName);
+        if (world == null) {
+            callback.accept(false);
+            return;
+        }
+        Location spawn = world.getSpawnLocation();
+        scheduler.runAtEntity(player, () -> player.teleportAsync(spawn).thenAccept(callback),
+                () -> callback.accept(false));
+    }
+
+    public enum CreateResult {
+        OK, FOLIA_UNSUPPORTED, DISABLED, INVALID_NAME, EXISTS, INVALID_ENVIRONMENT, INVALID_TYPE, FAILED
+    }
 
     public enum DeleteResult {
         OK, DISABLED, NOT_LOADED, PROTECTED, DEFAULT_WORLD, PLAYERS_INSIDE, UNLOAD_FAILED,
@@ -82,22 +90,14 @@ public final class WorldManagementService {
 
     // ----- validation helpers ----------------------------------------------
 
-    public boolean isValidName(String name) {
-        if (name == null || !VALID_NAME.matcher(name).matches()) {
-            return false;
-        }
-        // Defence in depth against path traversal.
-        return !name.contains("..") && !name.contains("/") && !name.contains("\\")
-                && !name.equals(".") && !name.equals("..");
-    }
-
-    /** True if a world by this name is loaded or a folder already exists on disk. */
+    /** True if a world by this name is loaded or already exists on disk. */
     public boolean existsOnDiskOrLoaded(String name) {
-        if (Bukkit.getWorld(name) != null) {
+        if (Bukkit.getWorld(name) != null || new File(Bukkit.getWorldContainer(), name).exists()) {
             return true;
         }
-        File folder = new File(Bukkit.getWorldContainer(), name);
-        return folder.exists();
+        // Since 26.1 every world lives inside the main world's folder.
+        File main = new File(Bukkit.getWorldContainer(), Bukkit.getWorlds().get(0).getName());
+        return new File(main, "dimensions/minecraft/" + name.toLowerCase(Locale.ROOT)).exists();
     }
 
     public static World.Environment parseEnvironment(String raw) {
@@ -134,11 +134,15 @@ public final class WorldManagementService {
     public void createWorld(String name, World.Environment environment, WorldType type,
                             boolean voidWorld, Consumer<CreateOutcome> callback) {
         WorldManagementSettings wm = config.worldManagement();
+        if (!isSupported()) {
+            callback.accept(new CreateOutcome(CreateResult.FOLIA_UNSUPPORTED, name));
+            return;
+        }
         if (!wm.allowWorldCreate()) {
             callback.accept(new CreateOutcome(CreateResult.DISABLED, "world creation disabled"));
             return;
         }
-        if (!isValidName(name)) {
+        if (!Names.isValid(name)) {
             callback.accept(new CreateOutcome(CreateResult.INVALID_NAME, name));
             return;
         }
@@ -157,16 +161,7 @@ public final class WorldManagementService {
 
         scheduler.runGlobal(() -> {
             try {
-                WorldCreator creator = new WorldCreator(name);
-                creator.environment(environment);
-                if (voidWorld) {
-                    creator.generator(new VoidChunkGenerator());
-                    creator.type(WorldType.FLAT);
-                    creator.generateStructures(false);
-                } else {
-                    creator.type(type);
-                }
-                World world = creator.createWorld();
+                World world = create(name, environment, type, voidWorld);
                 if (world == null) {
                     callback.accept(new CreateOutcome(CreateResult.FAILED, "createWorld returned null"));
                     return;
@@ -203,72 +198,80 @@ public final class WorldManagementService {
     // ----- delete -----------------------------------------------------------
 
     /**
-     * Delete a loaded world. Performs every safety check, optionally backs up
-     * plugin data, unloads the world, then deletes only the world folder.
-     * Inventory/group data is never touched.
+     * Delete a loaded world: check everything, back up plugin data, unload the world, then delete
+     * its folder. Saved inventories are never touched. The world's group assignment is removed, so
+     * a new world with the same name starts out in the default group like any other.
      */
     public void deleteWorld(String name, Consumer<DeleteOutcome> callback) {
+        if (!isSupported()) {
+            callback.accept(new DeleteOutcome(DeleteResult.FOLIA_UNSUPPORTED, name));
+            return;
+        }
+        scheduler.runGlobal(() -> {
+            DeleteOutcome refused = refuseDelete(name);
+            if (refused != null) {
+                callback.accept(refused);
+                return;
+            }
+            World world = Bukkit.getWorld(name);
+            Path folder = world.getWorldFolder().toPath();
+            if (config.safety().backupBeforeWorldDelete()) {
+                try {
+                    plugin.getLogger().info("Plugin-data backup before world delete: "
+                            + backupService.createFullBackup());
+                } catch (IOException e) {
+                    plugin.getLogger().warning("Pre-delete backup failed (continuing, a world delete does not "
+                            + "touch saved inventories): " + e.getMessage());
+                }
+            }
+            if (!Bukkit.unloadWorld(world, true)) {
+                callback.accept(new DeleteOutcome(DeleteResult.UNLOAD_FAILED, name));
+                return;
+            }
+            unrecordWorld(name);
+            groups.unassignWorld(world.getName());
+            // Large worlds take a while; do not stall the server for it.
+            scheduler.runAsync(() -> {
+                try {
+                    deleteDirectory(folder);
+                    callback.accept(new DeleteOutcome(DeleteResult.OK, name));
+                } catch (IOException e) {
+                    plugin.getLogger().severe("World '" + name + "' was unloaded, but its folder " + folder
+                            + " could not be deleted completely: " + e);
+                    callback.accept(new DeleteOutcome(DeleteResult.DELETE_FAILED, folder.toString()));
+                }
+            });
+        });
+    }
+
+    private DeleteOutcome refuseDelete(String name) {
         WorldManagementSettings wm = config.worldManagement();
         if (!wm.allowWorldDelete()) {
-            callback.accept(new DeleteOutcome(DeleteResult.DISABLED, "world deletion disabled"));
-            return;
+            return new DeleteOutcome(DeleteResult.DISABLED, name);
         }
         World world = Bukkit.getWorld(name);
         if (world == null) {
-            callback.accept(new DeleteOutcome(DeleteResult.NOT_LOADED, name));
-            return;
+            return new DeleteOutcome(DeleteResult.NOT_LOADED, name);
         }
-        if (wm.isProtected(name)) {
-            callback.accept(new DeleteOutcome(DeleteResult.PROTECTED, name));
-            return;
+        if (wm.isProtected(world.getName())) {
+            return new DeleteOutcome(DeleteResult.PROTECTED, name);
         }
-        if (wm.refuseDeleteDefaultWorlds() && isDefaultWorld(world)) {
-            callback.accept(new DeleteOutcome(DeleteResult.DEFAULT_WORLD, name));
-            return;
+        if (isDefaultWorld(world) && (wm.refuseDeleteDefaultWorlds() || Bukkit.getWorlds().get(0).equals(world))) {
+            return new DeleteOutcome(DeleteResult.DEFAULT_WORLD, name);
         }
-        if (wm.refuseDeleteIfPlayersInside() && !world.getPlayers().isEmpty()) {
-            callback.accept(new DeleteOutcome(DeleteResult.PLAYERS_INSIDE,
-                    String.valueOf(world.getPlayers().size())));
-            return;
+        if (wm.refuseDeleteIfPlayersInside() && world.getPlayerCount() > 0) {
+            return new DeleteOutcome(DeleteResult.PLAYERS_INSIDE, String.valueOf(world.getPlayerCount()));
         }
-
-        // Safety backup of plugin data (cheap; never includes the world files).
-        if (config.safety().backupBeforeWorldDelete()) {
-            try {
-                Path p = backupService.createFullBackup();
-                plugin.getLogger().info("Plugin-data backup before world delete: " + p);
-            } catch (IOException e) {
-                plugin.getLogger().warning("Pre-delete backup failed (continuing): " + e.getMessage());
+        // Never delete a folder that another world lives in.
+        Path folder = world.getWorldFolder().toPath().toAbsolutePath().normalize();
+        for (World other : Bukkit.getWorlds()) {
+            if (!other.equals(world)
+                    && other.getWorldFolder().toPath().toAbsolutePath().normalize().startsWith(folder)) {
+                return new DeleteOutcome(DeleteResult.DELETE_FAILED,
+                        "its folder also contains the world '" + other.getName() + "'");
             }
         }
-
-        File worldFolder = world.getWorldFolder();
-
-        scheduler.runGlobal(() -> {
-            try {
-                if (config.worldManagement().unloadWorldBeforeDelete()) {
-                    boolean unloaded;
-                    try {
-                        unloaded = Bukkit.unloadWorld(world, true);
-                    } catch (UnsupportedOperationException folia) {
-                        plugin.getLogger().warning("World unloading is not supported on this platform "
-                                + "(Folia). Refusing to delete '" + name + "' to avoid corruption.");
-                        callback.accept(new DeleteOutcome(DeleteResult.FOLIA_UNSUPPORTED, name));
-                        return;
-                    }
-                    if (!unloaded) {
-                        callback.accept(new DeleteOutcome(DeleteResult.UNLOAD_FAILED, name));
-                        return;
-                    }
-                }
-                deleteDirectory(worldFolder.toPath());
-                unrecordWorld(name);
-                callback.accept(new DeleteOutcome(DeleteResult.OK, name));
-            } catch (IOException e) {
-                plugin.getLogger().severe("World folder deletion failed for '" + name + "': " + e);
-                callback.accept(new DeleteOutcome(DeleteResult.DELETE_FAILED, e.getMessage()));
-            }
-        });
+        return null;
     }
 
     private boolean isDefaultWorld(World world) {
@@ -334,8 +337,7 @@ public final class WorldManagementService {
 
     private void saveWorldsYaml(YamlConfiguration yaml) {
         try {
-            Files.createDirectories(worldsFile.getParentFile().toPath());
-            yaml.save(worldsFile);
+            AtomicFiles.writeString(worldsFile.toPath(), yaml.saveToString());
         } catch (IOException e) {
             plugin.getLogger().warning("Could not save worlds.yml: " + e.getMessage());
         }
@@ -350,30 +352,43 @@ public final class WorldManagementService {
         if (!yaml.isConfigurationSection("worlds")) {
             return;
         }
-        for (String name : yaml.getConfigurationSection("worlds").getKeys(false)) {
+        Set<String> names = yaml.getConfigurationSection("worlds").getKeys(false);
+        if (!isSupported()) {
+            plugin.getLogger().warning("Folia cannot load additional worlds, so these worlds created by "
+                    + "SafeWorldsInventory are not available: " + String.join(", ", names));
+            return;
+        }
+        for (String name : names) {
             if (Bukkit.getWorld(name) != null) {
                 continue;
             }
             World.Environment env = parseEnvironment(yaml.getString("worlds." + name + ".environment", "NORMAL"));
             WorldType type = parseType(yaml.getString("worlds." + name + ".type", "NORMAL"));
-            boolean voidWorld = yaml.getBoolean("worlds." + name + ".void", false);
-            if (env == null || type == null || !isValidName(name) || !existsOnDiskOrLoaded(name)) {
+            if (env == null || type == null || !Names.isValid(name)) {
+                plugin.getLogger().warning("Skipping world '" + name + "': invalid entry in " + worldsFile);
                 continue;
             }
-            scheduler.runGlobal(() -> {
-                try {
-                    WorldCreator creator = new WorldCreator(name).environment(env);
-                    if (voidWorld) {
-                        creator.generator(new VoidChunkGenerator()).type(WorldType.FLAT);
-                    } else {
-                        creator.type(type);
-                    }
-                    creator.createWorld();
+            if (!existsOnDiskOrLoaded(name)) {
+                plugin.getLogger().warning("Skipping world '" + name + "': its folder no longer exists.");
+                continue;
+            }
+            try {
+                if (create(name, env, type, yaml.getBoolean("worlds." + name + ".void", false)) != null) {
                     plugin.getLogger().info("Loaded plugin-created world: " + name);
-                } catch (Exception e) {
-                    plugin.getLogger().warning("Could not load recorded world '" + name + "': " + e.getMessage());
                 }
-            });
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(Level.WARNING, "Could not load world '" + name + "'", e);
+            }
         }
+    }
+
+    private static World create(String name, World.Environment environment, WorldType type, boolean voidWorld) {
+        WorldCreator creator = new WorldCreator(name).environment(environment);
+        if (voidWorld) {
+            creator.generator(new VoidChunkGenerator()).type(WorldType.FLAT).generateStructures(false);
+        } else {
+            creator.type(type);
+        }
+        return creator.createWorld();
     }
 }

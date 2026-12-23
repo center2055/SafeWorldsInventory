@@ -4,6 +4,7 @@ import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
 import dev.center2055.safeworldsinventory.config.SafetySettings;
 import dev.center2055.safeworldsinventory.config.SeparationSettings;
 import dev.center2055.safeworldsinventory.util.AtomicFiles;
+import dev.center2055.safeworldsinventory.util.Names;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -53,16 +54,15 @@ public final class PlayerStateStorage {
     }
 
     private File groupFile(UUID uuid, String group) {
-        return new File(playerDir(uuid), "groups/" + sanitize(group) + ".yml");
+        return new File(playerDir(uuid), "groups/" + Names.fileKey(group) + ".yml");
     }
 
     private File backupDir(UUID uuid, String group) {
-        return new File(playerDir(uuid), "backups/" + sanitize(group));
+        return new File(playerDir(uuid), "backups/" + Names.fileKey(group));
     }
 
     public boolean hasState(UUID uuid, String group) {
-        File f = groupFile(uuid, group);
-        return f.isFile() && f.length() > 0;
+        return groupFile(uuid, group).isFile();
     }
 
     /**
@@ -73,19 +73,25 @@ public final class PlayerStateStorage {
      */
     public PlayerState load(UUID uuid, String group) throws StateStorageException {
         File f = groupFile(uuid, group);
-        if (!f.isFile() || f.length() == 0) {
-            return null;
-        }
-        YamlConfiguration yaml = new YamlConfiguration();
+        return f.isFile() ? read(f) : null;
+    }
+
+    private static PlayerState read(File f) throws StateStorageException {
         try {
-            yaml.load(f);
-        } catch (IOException | InvalidConfigurationException e) {
+            return parse(Files.readString(f.toPath(), StandardCharsets.UTF_8));
+        } catch (IOException | StateStorageException e) {
             throw new StateStorageException("Corrupt or unreadable state file: " + f, e);
         }
+    }
+
+    /** An empty or incomplete file is damaged data, not "no data": treating it as such would wipe it. */
+    public static PlayerState parse(String text) throws StateStorageException {
         try {
+            YamlConfiguration yaml = new YamlConfiguration();
+            yaml.loadFromString(text);
             return PlayerState.read(yaml);
-        } catch (RuntimeException e) {
-            throw new StateStorageException("Failed to deserialize state file: " + f, e);
+        } catch (InvalidConfigurationException | RuntimeException e) {
+            throw new StateStorageException("Not a readable player state: " + e.getMessage(), e);
         }
     }
 
@@ -198,19 +204,27 @@ public final class PlayerStateStorage {
         return ids;
     }
 
-    public PlayerState loadBackup(UUID uuid, String group, String backupId)
-            throws StateStorageException {
-        File f = new File(backupDir(uuid, group), sanitize(backupId) + ".yml");
-        if (!f.isFile()) {
-            return null;
-        }
-        YamlConfiguration yaml = new YamlConfiguration();
+    /** The raw content of a backup, or null if there is none with that id. */
+    public String readBackup(UUID uuid, String group, String backupId) throws StateStorageException {
+        File f = new File(backupDir(uuid, group), Names.fileKey(backupId) + ".yml");
         try {
-            yaml.load(f);
-        } catch (IOException | InvalidConfigurationException e) {
-            throw new StateStorageException("Corrupt backup file: " + f, e);
+            return f.isFile() ? Files.readString(f.toPath(), StandardCharsets.UTF_8) : null;
+        } catch (IOException e) {
+            throw new StateStorageException("Unreadable backup file: " + f, e);
         }
-        return PlayerState.read(yaml);
+    }
+
+    /** Replace a group's saved state with the content of a backup. The replaced state is backed up. */
+    public void replace(UUID uuid, String group, String text, SafetySettings safety) throws StateStorageException {
+        File target = groupFile(uuid, group);
+        if (target.isFile()) {
+            rollBackup(uuid, group, target, safety);
+        }
+        try {
+            AtomicFiles.writeString(target.toPath(), text);
+        } catch (IOException e) {
+            throw new StateStorageException("Failed to write state file: " + target, e);
+        }
     }
 
     /** Last modified time of the live group file, or 0 if none. */
@@ -225,7 +239,7 @@ public final class PlayerStateStorage {
         if (players == null) {
             return 0;
         }
-        String g = sanitize(group);
+        String g = Names.fileKey(group);
         int n = 0;
         for (File p : players) {
             File gf = new File(p, "groups/" + g + ".yml");
@@ -244,14 +258,5 @@ public final class PlayerStateStorage {
         }
         // Extremely unlikely collision within the same millisecond.
         return base + "-" + Long.toHexString(System.nanoTime() & 0xffff);
-    }
-
-    /** Strip anything that could escape the storage directory. */
-    private static String sanitize(String name) {
-        return name.replaceAll("[^a-zA-Z0-9_.-]", "_");
-    }
-
-    public File playersDirectory() {
-        return playersDir;
     }
 }

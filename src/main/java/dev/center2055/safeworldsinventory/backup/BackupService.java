@@ -1,14 +1,18 @@
 package dev.center2055.safeworldsinventory.backup;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.util.AtomicFiles;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -41,16 +45,23 @@ public final class BackupService {
      * @throws IOException if the copy fails (partial copies are left in place but
      *                     the source data is never modified)
      */
-    public Path createFullBackup() throws IOException {
+    public synchronized Path createFullBackup() throws IOException {
         Path source = plugin.getDataFolder().toPath();
         Path backupsRoot = source.resolve("backups");
         Path dest = fullBackupsDir().resolve(timestampDir());
         Files.createDirectories(dest);
 
+        List<Path> files;
         try (Stream<Path> walk = Files.walk(source)) {
-            walk.forEach(path -> {
-                // Skip the backups tree to avoid recursive copies.
-                if (path.startsWith(backupsRoot)) {
+            files = walk.toList();
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
+        try {
+            files.forEach(path -> {
+                // Skip the backups tree (it would nest) and files that are being written right now.
+                if (path.startsWith(backupsRoot)
+                        || path.getFileName().toString().contains(AtomicFiles.TEMP_MARKER)) {
                     return;
                 }
                 Path rel = source.relativize(path);
@@ -65,6 +76,8 @@ public final class BackupService {
                         Files.createDirectories(out.getParent());
                         Files.copy(path, out, StandardCopyOption.COPY_ATTRIBUTES);
                     }
+                } catch (NoSuchFileException gone) {
+                    // Rotated away since the folder was listed; nothing left to back up.
                 } catch (IOException e) {
                     throw new UncheckedCopy(e);
                 }

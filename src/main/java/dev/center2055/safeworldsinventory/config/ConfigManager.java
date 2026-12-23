@@ -1,224 +1,258 @@
 package dev.center2055.safeworldsinventory.config;
 
-import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.group.GroupInfo;
+import dev.center2055.safeworldsinventory.util.AtomicFiles;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.logging.Logger;
 
 /**
- * Loads, exposes and persists {@code config.yml}. It is the single source of
- * truth for every configurable value, including group definitions and the
- * world &rarr; group mapping.
+ * Loads, exposes and persists {@code config.yml}, the single source of truth for every setting,
+ * the group definitions and the world to group mapping.
  *
- * <p>Hot-path reads (enabled/panic flags, separation toggles, the world&rarr;group
- * map) are served from immutable {@code volatile} snapshots so listeners on any
- * thread (including Folia region threads) can read them without locking. Writes
- * are synchronized and rebuild the snapshots atomically.
+ * <p>Reads are served from one immutable snapshot, so any thread (including Folia region threads)
+ * can read without locking. Writes are synchronized and publish a new snapshot.
+ *
+ * <p>A config.yml that cannot be parsed is never overwritten: on reload the previous settings stay
+ * active, on startup the plugin stays passive until the file is fixed.
  */
 public final class ConfigManager {
 
-    private final SafeWorldsInventoryPlugin plugin;
+    private record Snapshot(boolean enabled, boolean panic, boolean debug, String defaultGroup,
+                            FirstEntryBehavior firstEntryDefault, SeparationSettings separation,
+                            SafetySettings safety, WorldManagementSettings worldManagement,
+                            StorageSettings storage, Map<String, String> worldGroups,
+                            Map<String, GroupInfo> groups) {
+    }
+
     private final File configFile;
+    private final Supplier<InputStream> bundled;
+    private final Logger logger;
 
-    private FileConfiguration config; // guarded by `this`
+    private YamlConfiguration config; // guarded by `this`
+    private volatile Snapshot now;
+    private volatile String broken;
+    private boolean everLoaded; // guarded by `this`
 
-    // Immutable snapshots, published via volatile.
-    private volatile boolean enabled;
-    private volatile boolean panic;
-    private volatile boolean debug;
-    private volatile String defaultGroup = "default";
-    private volatile FirstEntryBehavior firstEntryDefault = FirstEntryBehavior.REQUIRE_ADMIN_CHOICE;
-    private volatile SeparationSettings separation = SeparationSettings.from(null);
-    private volatile SafetySettings safety = SafetySettings.from(null);
-    private volatile WorldManagementSettings worldManagement = WorldManagementSettings.from(null);
-    private volatile StorageSettings storage = StorageSettings.from(null);
-    private volatile Map<String, String> worldGroups = Collections.emptyMap();
-
-    public ConfigManager(SafeWorldsInventoryPlugin plugin) {
-        this.plugin = plugin;
-        this.configFile = new File(plugin.getDataFolder(), "config.yml");
+    /** @param bundled opens the default config.yml shipped in the jar */
+    public ConfigManager(File configFile, Supplier<InputStream> bundled, Logger logger) {
+        this.configFile = configFile;
+        this.bundled = bundled;
+        this.logger = logger;
+        this.config = new YamlConfiguration();
+        this.now = snapshot(config);
     }
 
-    /** Load (writing defaults if absent) and rebuild all snapshots. */
-    public synchronized void load() {
-        if (!configFile.exists()) {
-            plugin.saveResource("config.yml", false);
+    /**
+     * Read config.yml, writing the default file first if there is none.
+     *
+     * @return null on success, otherwise why the file could not be read
+     */
+    public synchronized String load() {
+        YamlConfiguration loaded = new YamlConfiguration();
+        try {
+            if (!configFile.exists()) {
+                try (InputStream in = bundled.get()) {
+                    AtomicFiles.writeString(configFile.toPath(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+            loaded.loadFromString(Files.readString(configFile.toPath(), StandardCharsets.UTF_8));
+        } catch (IOException | InvalidConfigurationException e) {
+            String reason = String.valueOf(e.getMessage()).lines().findFirst().orElse("unreadable file");
+            logger.severe("config.yml could not be read and was left untouched: " + e.getMessage());
+            if (!everLoaded) {
+                broken = reason;
+            }
+            return reason;
         }
-        this.config = YamlConfiguration.loadConfiguration(configFile);
-        rebuildSnapshots();
+        loaded.setDefaults(bundledDefaults());
+        config = loaded;
+        broken = null;
+        everLoaded = true;
+        now = snapshot(config);
+        return null;
     }
 
-    /** Re-read the file from disk safely. */
-    public synchronized void reload() {
-        this.config = YamlConfiguration.loadConfiguration(configFile);
-        rebuildSnapshots();
+    private YamlConfiguration bundledDefaults() {
+        try (InputStream in = bundled.get()) {
+            return YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return new YamlConfiguration();
+        }
     }
 
-    private void rebuildSnapshots() {
-        this.enabled = config.getBoolean("enabled", false);
-        this.panic = config.getBoolean("panic-mode", false);
-        this.debug = config.getBoolean("debug", false);
-        this.defaultGroup = config.getString("default-group", "default");
-        this.firstEntryDefault = FirstEntryBehavior.parse(
-                config.getString("first-entry-behavior.default", "REQUIRE_ADMIN_CHOICE"));
-        this.separation = SeparationSettings.from(config.getConfigurationSection("separate"));
-        this.safety = SafetySettings.from(config.getConfigurationSection("safety"));
-        this.worldManagement = WorldManagementSettings.from(config.getConfigurationSection("world-management"));
-        this.storage = StorageSettings.from(config.getConfigurationSection("storage"));
+    /** Why config.yml could not be read at startup, or null if it is fine. */
+    public String brokenReason() {
+        return broken;
+    }
 
-        Map<String, String> wg = new LinkedHashMap<>();
-        ConfigurationSection sec = config.getConfigurationSection("world-groups");
-        if (sec != null) {
-            for (String world : sec.getKeys(false)) {
-                String group = sec.getString(world);
+    private static Snapshot snapshot(YamlConfiguration c) {
+        String defaultGroup = c.getString("default-group", "default");
+        if (defaultGroup.isBlank()) {
+            defaultGroup = "default";
+        }
+        Map<String, String> worldGroups = new LinkedHashMap<>();
+        ConfigurationSection mapping = c.getConfigurationSection("world-groups");
+        if (mapping != null) {
+            // Deep keys: YAML paths split on '.', so a world called "my.world" is stored nested.
+            for (String world : mapping.getKeys(true)) {
+                if (mapping.isConfigurationSection(world)) {
+                    continue;
+                }
+                String group = mapping.getString(world);
                 if (group != null && !group.isBlank()) {
-                    wg.put(world, group);
+                    worldGroups.put(world, group);
                 }
             }
         }
-        this.worldGroups = Collections.unmodifiableMap(wg);
-    }
-
-    private synchronized void save() {
-        try {
-            config.save(configFile);
-        } catch (IOException e) {
-            plugin.getLogger().severe("Failed to save config.yml: " + e.getMessage());
+        Map<String, GroupInfo> groups = new LinkedHashMap<>();
+        groups.put(defaultGroup, new GroupInfo(defaultGroup, "Default", true, null));
+        ConfigurationSection defs = c.getConfigurationSection("groups");
+        if (defs != null) {
+            for (String name : defs.getKeys(false)) {
+                ConfigurationSection g = defs.getConfigurationSection(name);
+                if (g == null) {
+                    continue;
+                }
+                boolean isDefault = name.equals(defaultGroup);
+                String first = g.getString("first-entry-behavior", null);
+                groups.put(name, new GroupInfo(name, g.getString("display-name", name),
+                        isDefault || g.getBoolean("protected", false),
+                        first == null ? null : FirstEntryBehavior.parse(first)));
+            }
         }
+        return new Snapshot(
+                c.getBoolean("enabled", false),
+                c.getBoolean("panic-mode", false),
+                c.getBoolean("debug", false),
+                defaultGroup,
+                FirstEntryBehavior.parse(c.getString("first-entry-behavior.default", "REQUIRE_ADMIN_CHOICE")),
+                SeparationSettings.from(c.getConfigurationSection("separate")),
+                SafetySettings.from(c.getConfigurationSection("safety")),
+                WorldManagementSettings.from(c.getConfigurationSection("world-management")),
+                StorageSettings.from(c.getConfigurationSection("storage")),
+                Collections.unmodifiableMap(worldGroups),
+                Collections.unmodifiableMap(groups));
     }
 
-    // ----- hot-path reads (lock-free) -------------------------------------
+    // ----- reads (lock-free) ------------------------------------------------
 
     public boolean isEnabled() {
-        return enabled;
+        return now.enabled();
     }
 
     public boolean isPanic() {
-        return panic;
+        return now.panic();
     }
 
     /** @return true only when switching should actually run. */
     public boolean isActive() {
-        return enabled && !panic;
+        Snapshot s = now;
+        return s.enabled() && !s.panic();
     }
 
     public boolean isDebug() {
-        return debug;
+        return now.debug();
     }
 
     public String defaultGroup() {
-        return defaultGroup;
+        return now.defaultGroup();
     }
 
     public FirstEntryBehavior firstEntryDefault() {
-        return firstEntryDefault;
+        return now.firstEntryDefault();
     }
 
-    /**
-     * Effective first-entry behaviour for a group: a per-group override under
-     * {@code groups.<group>.first-entry-behavior} if present, otherwise the
-     * global default. This is what arms a group for switching.
-     */
+    /** A group's own first-entry behaviour, or the global default. This is what arms a group. */
     public FirstEntryBehavior firstEntryFor(String group) {
-        String raw = getString("groups." + group + ".first-entry-behavior", null);
-        return raw != null ? FirstEntryBehavior.parse(raw) : firstEntryDefault();
-    }
-
-    /** Set (or clear, with null) a group's first-entry override. */
-    public synchronized void setFirstEntryFor(String group, FirstEntryBehavior behavior) {
-        set("groups." + group + ".first-entry-behavior", behavior == null ? null : behavior.name());
+        Snapshot s = now;
+        GroupInfo info = s.groups().get(group);
+        return info != null && info.firstEntry() != null ? info.firstEntry() : s.firstEntryDefault();
     }
 
     public SeparationSettings separation() {
-        return separation;
+        return now.separation();
     }
 
     public SafetySettings safety() {
-        return safety;
+        return now.safety();
     }
 
     public WorldManagementSettings worldManagement() {
-        return worldManagement;
+        return now.worldManagement();
     }
 
     public StorageSettings storage() {
-        return storage;
+        return now.storage();
     }
 
-    /** Immutable copy of the world &rarr; group mapping. */
+    /** World name to group name, for every world that is mapped. */
     public Map<String, String> worldGroups() {
-        return worldGroups;
+        return now.worldGroups();
     }
 
-    // ----- mutations (synchronized, persisted) ----------------------------
-
-    public synchronized void setEnabled(boolean value) {
-        config.set("enabled", value);
-        save();
-        rebuildSnapshots();
+    /** Defined groups by name; always contains the default group. */
+    public Map<String, GroupInfo> groups() {
+        return now.groups();
     }
 
-    public synchronized void setPanic(boolean value) {
-        config.set("panic-mode", value);
-        save();
-        rebuildSnapshots();
+    /** A setting's value, or the shipped default when config.yml does not have it. */
+    public synchronized boolean getBoolean(String path) {
+        return config.getBoolean(path);
     }
 
-    public synchronized void setWorldGroup(String world, String group) {
-        config.set("world-groups." + world, group);
-        save();
-        rebuildSnapshots();
+    /** A setting's value, or the shipped default when config.yml does not have it. */
+    public synchronized int getInt(String path) {
+        return config.getInt(path);
     }
 
-    public synchronized void removeWorldGroup(String world) {
-        config.set("world-groups." + world, null);
-        save();
-        rebuildSnapshots();
+    // ----- writes (synchronized, persisted) ---------------------------------
+
+    public void setEnabled(boolean value) {
+        set("enabled", value);
     }
 
-    /**
-     * Generic typed setter used by the Settings GUI. Updates the runtime value
-     * immediately, persists it, and rebuilds the affected snapshots.
-     */
+    public void setPanic(boolean value) {
+        set("panic-mode", value);
+    }
+
+    public void setFirstEntryFor(String group, FirstEntryBehavior behavior) {
+        set("groups." + group + ".first-entry-behavior", behavior == null ? null : behavior.name());
+    }
+
+    public void setWorldGroup(String world, String group) {
+        set("world-groups." + world, group);
+    }
+
+    public void setProtectedWorlds(List<String> worlds) {
+        set("world-management.protected-worlds", worlds);
+    }
+
+    /** Change one value, persist it and publish the new settings. */
     public synchronized void set(String path, Object value) {
         config.set(path, value);
-        save();
-        rebuildSnapshots();
-    }
-
-    public synchronized boolean getBoolean(String path, boolean def) {
-        return config.getBoolean(path, def);
-    }
-
-    public synchronized int getInt(String path, int def) {
-        return config.getInt(path, def);
-    }
-
-    public synchronized String getString(String path, String def) {
-        return config.getString(path, def);
-    }
-
-    /**
-     * Direct access to the underlying configuration section. Used only by the
-     * group/world services that need to enumerate the {@code groups} section.
-     * Callers must not mutate the returned section without going through
-     * {@link #set} / {@link #save}.
-     */
-    public synchronized ConfigurationSection rawSection(String path) {
-        return config.getConfigurationSection(path);
-    }
-
-    public synchronized ConfigurationSection createSection(String path) {
-        ConfigurationSection existing = config.getConfigurationSection(path);
-        if (existing != null) {
-            return existing;
+        now = snapshot(config);
+        if (broken != null) {
+            logger.warning("Not saving config.yml: it could not be read at startup. Fix it, then run /swi reload.");
+            return;
         }
-        return config.createSection(path);
+        try {
+            AtomicFiles.writeString(configFile.toPath(), config.saveToString());
+        } catch (IOException e) {
+            logger.severe("Failed to save config.yml: " + e.getMessage());
+        }
     }
 }

@@ -1,7 +1,10 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.MessageManager;
+import dev.center2055.safeworldsinventory.group.WorldGroupService;
+import dev.center2055.safeworldsinventory.util.Names;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -43,7 +46,7 @@ public final class WorldSettingsGui extends AbstractGui {
         List<String> info = new ArrayList<>();
         if (w != null) {
             info.add("&7Environment: &f" + w.getEnvironment().name());
-            info.add("&7Players inside: &f" + w.getPlayers().size());
+            info.add("&7Players inside: &f" + w.getPlayerCount());
         } else {
             info.add("&cWorld not currently loaded.");
         }
@@ -56,7 +59,7 @@ public final class WorldSettingsGui extends AbstractGui {
                 "&7for this world (with confirmation)."));
 
         set(SLOT_NEW_GROUP, item(Material.ANVIL, "&aIsolate into its own group",
-                "&7Create a group named '" + worldName + "'",
+                "&7Create a group named '" + ownGroup() + "'",
                 "&7and isolate this world into it."));
 
         set(SLOT_DEFAULT, item(Material.GRASS_BLOCK, "&aReturn to default group",
@@ -69,7 +72,7 @@ public final class WorldSettingsGui extends AbstractGui {
 
         set(SLOT_SAFETY, item(Material.WRITABLE_BOOK, "&bSafety info",
                 "&7Isolating only changes config + group mapping.",
-                "&7Vanilla playerdata is never touched.",
+                "&7Playerdata files are never rewritten.",
                 "&7Reverting keeps all saved inventory data."));
 
         set(SLOT_DELETE, item(Material.TNT, "&c&lDelete world",
@@ -85,14 +88,34 @@ public final class WorldSettingsGui extends AbstractGui {
     public void onClick(InventoryClickEvent event) {
         Player player = (Player) event.getWhoClicked();
         switch (event.getSlot()) {
-            case SLOT_ASSIGN -> guis.open(player, new GroupGui(plugin, guis, 0, worldName));
-            case SLOT_NEW_GROUP -> {
-                plugin.worldGroups().createGroup(worldName, worldName);
-                guis.openIsolateConfirm(player, worldName, worldName);
+            case SLOT_ASSIGN -> {
+                if (guis.allowed(player, Permissions.ISOLATE)) {
+                    guis.open(player, () -> new GroupGui(plugin, guis, 0, worldName));
+                }
             }
-            case SLOT_DEFAULT -> revertToDefault(player);
-            case SLOT_TELEPORT -> teleport(player);
-            case SLOT_DELETE -> guis.openDeleteConfirm(player, worldName);
+            case SLOT_NEW_GROUP -> {
+                if (guis.allowed(player, Permissions.ISOLATE)) {
+                    guis.openIsolateConfirm(player, worldName, ownGroup());
+                }
+            }
+            case SLOT_DEFAULT -> {
+                if (guis.allowed(player, Permissions.ISOLATE)) {
+                    revertToDefault(player);
+                }
+            }
+            case SLOT_TELEPORT -> {
+                if (guis.allowed(player, Permissions.WORLDS)) {
+                    plugin.worldManagement().teleportToSpawn(player, worldName, ok -> plugin.messages().send(player,
+                            ok ? "worlds.teleported" : "worlds.not-found", MessageManager.p("world", worldName)));
+                }
+            }
+            case SLOT_DELETE -> {
+                if (!plugin.worldManagement().isSupported()) {
+                    plugin.messages().send(player, "deleteworld.folia");
+                } else if (guis.allowed(player, Permissions.DELETE_WORLD)) {
+                    guis.openDeleteConfirm(player, worldName);
+                }
+            }
             case SLOT_BACK -> guis.openWorldList(player, 0);
             default -> {
                 // info / safety / filler
@@ -112,21 +135,21 @@ public final class WorldSettingsGui extends AbstractGui {
         info.add("&7You can re-isolate later to restore it.");
         guis.openConfirm(player, "&2Revert isolation?", info,
                 p -> {
-                    plugin.worldGroups().unassignWorld(worldName);
-                    plugin.messages().send(p, "isolate.reverted",
-                            MessageManager.p("world", worldName));
+                    if (guis.allowed(p, Permissions.ISOLATE)) {
+                        plugin.actions().unisolate(p, worldName);
+                    }
                     guis.openWorldSettings(p, worldName);
                 },
                 p -> guis.openWorldSettings(p, worldName));
     }
 
-    private void teleport(Player player) {
-        if (plugin.worldManagement().teleportToSpawn(player, worldName)) {
-            plugin.messages().send(player, "worlds.teleported",
-                    MessageManager.p("world", worldName));
-        } else {
-            plugin.messages().send(player, "worlds.not-found",
-                    MessageManager.p("world", worldName));
+    /** The group this world is already isolated in, or a new one named after it. */
+    private String ownGroup() {
+        WorldGroupService groups = plugin.worldGroups();
+        if (Names.isValid(worldName) && !worldName.equals(groups.defaultGroup())
+                && groups.groupNames().contains(worldName)) {
+            return worldName;
         }
+        return Names.groupForWorld(worldName, groups.defaultGroup(), groups.groupNames());
     }
 }

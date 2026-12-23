@@ -1,9 +1,9 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.MessageManager;
 import dev.center2055.safeworldsinventory.group.GroupInfo;
-import dev.center2055.safeworldsinventory.group.WorldGroupService;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
@@ -116,11 +116,11 @@ public final class GroupGui extends AbstractGui {
             return;
         }
         if (slot == SLOT_PREV && page > 0) {
-            guis.open(player, new GroupGui(plugin, guis, page - 1, pickForWorld));
+            guis.open(player, () -> new GroupGui(plugin, guis, page - 1, pickForWorld));
             return;
         }
         if (slot == SLOT_NEXT) {
-            guis.open(player, new GroupGui(plugin, guis, page + 1, pickForWorld));
+            guis.open(player, () -> new GroupGui(plugin, guis, page + 1, pickForWorld));
             return;
         }
         if (slot == SLOT_CREATE && pickForWorld == null) {
@@ -135,12 +135,13 @@ public final class GroupGui extends AbstractGui {
     }
 
     private void handleGroupClick(Player player, String name, ClickType click) {
+        if (!guis.allowed(player, pickForWorld != null ? Permissions.ISOLATE : Permissions.GROUPS)) {
+            return;
+        }
         if (pickForWorld != null) {
             if (name.equals(plugin.worldGroups().defaultGroup())) {
                 // Picking the default group means reverting isolation.
-                plugin.worldGroups().unassignWorld(pickForWorld);
-                plugin.messages().send(player, "isolate.reverted",
-                        MessageManager.p("world", pickForWorld));
+                plugin.actions().unisolate(player, pickForWorld);
                 guis.openWorldSettings(player, pickForWorld);
             } else {
                 guis.openIsolateConfirm(player, pickForWorld, name);
@@ -160,16 +161,12 @@ public final class GroupGui extends AbstractGui {
     }
 
     private void promptCreate(Player player) {
+        if (!guis.allowed(player, Permissions.GROUPS)) {
+            return;
+        }
         plugin.chatInput().await(player, "&eType a name for the new group",
                 input -> {
-                    if (!isValidGroupName(input)) {
-                        plugin.messages().send(player, "createworld.invalid-name");
-                        guis.openGroups(player, 0);
-                        return;
-                    }
-                    boolean created = plugin.worldGroups().createGroup(input, input);
-                    plugin.messages().send(player, created ? "group.created" : "group.exists",
-                            MessageManager.p("group", input));
+                    plugin.actions().createGroup(player, input);
                     guis.openGroups(player, 0);
                 },
                 () -> guis.openGroups(player, 0));
@@ -179,8 +176,8 @@ public final class GroupGui extends AbstractGui {
         plugin.chatInput().await(player, "&eType a new display name for '" + name + "'",
                 input -> {
                     plugin.configManager().set("groups." + name + ".display-name", input);
-                    plugin.messages().send(player, "group.created",
-                            MessageManager.p("group", name));
+                    plugin.messages().send(player, "group.renamed",
+                            MessageManager.p("group", name, "name", input));
                     guis.openGroups(player, page);
                 },
                 () -> guis.openGroups(player, page));
@@ -199,25 +196,9 @@ public final class GroupGui extends AbstractGui {
         info.add("&7Only the group definition is removed.");
         guis.openConfirm(player, "&2Delete group mapping?", info,
                 p -> {
-                    WorldGroupService.DeleteResult result =
-                            plugin.worldGroups().deleteGroupDefinition(name);
-                    switch (result) {
-                        case DELETED -> plugin.messages().send(p, "group.deleted-mapping",
-                                MessageManager.p("group", name));
-                        case PROTECTED -> plugin.messages().send(p, "group.protected",
-                                MessageManager.p("group", name));
-                        case IN_USE -> plugin.messages().send(p, "group.in-use",
-                                MessageManager.p("group", name,
-                                        "count", String.valueOf(plugin.worldGroups().worldsUsingGroup(name))));
-                        case NOT_FOUND -> plugin.messages().send(p, "group.not-found",
-                                MessageManager.p("group", name));
-                    }
+                    plugin.actions().deleteGroup(p, name);
                     guis.openGroups(p, 0);
                 },
                 p -> guis.openGroups(p, 0));
-    }
-
-    private static boolean isValidGroupName(String name) {
-        return name != null && name.matches("[A-Za-z0-9_-]{1,48}");
     }
 }

@@ -1,8 +1,8 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.MessageManager;
-import dev.center2055.safeworldsinventory.world.WorldManagementService;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -37,13 +37,14 @@ public final class DeleteWorldConfirmGui extends AbstractGui {
         info.add("&c&lThis permanently deletes the world folder.");
         info.add("&7World: &f" + worldName);
         if (w != null) {
-            info.add("&7Players inside: &f" + w.getPlayers().size());
+            info.add("&7Players inside: &f" + w.getPlayerCount());
         } else {
             info.add("&cWorld is not loaded.");
         }
         info.add("");
         info.add("&aInventory & group data is ALWAYS preserved.");
         info.add("&7Protected/default worlds cannot be deleted.");
+        info.add("&7Its group assignment is removed with it.");
         info.add("&7A plugin-data backup is taken first (if enabled).");
         set(SLOT_INFO, item(Material.TNT, "&c&lConfirm deletion of '" + worldName + "'", info));
 
@@ -73,25 +74,8 @@ public final class DeleteWorldConfirmGui extends AbstractGui {
     }
 
     private void doDelete(Player player) {
-        plugin.messages().send(player, "deleteworld.deleting", MessageManager.p("world", worldName));
-        plugin.worldManagement().deleteWorld(worldName, outcome -> {
-            switch (outcome.result()) {
-                case OK -> plugin.messages().send(player, "deleteworld.deleted",
-                        MessageManager.p("world", worldName));
-                case PROTECTED -> plugin.messages().send(player, "deleteworld.protected",
-                        MessageManager.p("world", worldName));
-                case DEFAULT_WORLD -> plugin.messages().send(player, "deleteworld.default-world",
-                        MessageManager.p("world", worldName));
-                case PLAYERS_INSIDE -> plugin.messages().send(player, "deleteworld.players-inside",
-                        MessageManager.p("world", worldName, "count", outcome.detail()));
-                case NOT_LOADED -> plugin.messages().send(player, "deleteworld.not-loaded",
-                        MessageManager.p("world", worldName));
-                case DISABLED -> plugin.messages().send(player, "deleteworld.disabled");
-                case FOLIA_UNSUPPORTED, UNLOAD_FAILED, DELETE_FAILED -> plugin.messages().send(player,
-                        "deleteworld.failed", MessageManager.p("error",
-                                outcome.result() + " " + outcome.detail()));
-            }
-            guis.openWorldList(player, 0);
-        });
+        if (guis.allowed(player, Permissions.DELETE_WORLD)) {
+            plugin.actions().deleteWorld(player, worldName, () -> guis.openWorldList(player, 0));
+        }
     }
 }

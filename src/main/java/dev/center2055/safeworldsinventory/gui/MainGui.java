@@ -1,14 +1,13 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
-import dev.center2055.safeworldsinventory.config.MessageManager;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -111,7 +110,7 @@ public final class MainGui extends AbstractGui {
         }
 
         set(SLOT_INFO, item(Material.WRITABLE_BOOK, "&bSafety model",
-                "&7- Vanilla playerdata is never edited.",
+                "&7- Playerdata files are never rewritten.",
                 "&7- Saved inventories are never auto-deleted.",
                 "&7- All writes are atomic with rolling backups.",
                 "&7- Errors fail closed: your items are kept.",
@@ -135,13 +134,42 @@ public final class MainGui extends AbstractGui {
     public void onClick(InventoryClickEvent event) {
         Player player = (Player) event.getWhoClicked();
         switch (event.getSlot()) {
-            case SLOT_TOGGLE -> toggleEnabled(player);
-            case SLOT_WORLDS -> guis.openWorldList(player, 0);
-            case SLOT_GROUPS -> guis.openGroups(player, 0);
-            case SLOT_SETTINGS -> guis.openSettingsRoot(player);
-            case SLOT_CREATE -> guis.openCreateWorld(player);
-            case SLOT_BACKUP -> doBackup(player);
-            case SLOT_PANIC -> togglePanic(player);
+            case SLOT_TOGGLE -> {
+                if (guis.allowed(player, Permissions.SETTINGS)) {
+                    toggleEnabled(player);
+                }
+            }
+            case SLOT_WORLDS -> {
+                if (guis.allowed(player, Permissions.WORLDS)) {
+                    guis.openWorldList(player, 0);
+                }
+            }
+            case SLOT_GROUPS -> {
+                if (guis.allowed(player, Permissions.GROUPS)) {
+                    guis.openGroups(player, 0);
+                }
+            }
+            case SLOT_SETTINGS -> {
+                if (guis.allowed(player, Permissions.SETTINGS)) {
+                    guis.openSettingsRoot(player);
+                }
+            }
+            case SLOT_CREATE -> {
+                if (guis.allowed(player, Permissions.CREATE_WORLD)) {
+                    guis.openCreateWorld(player);
+                }
+            }
+            case SLOT_BACKUP -> {
+                if (guis.allowed(player, Permissions.SETTINGS)) {
+                    plugin.actions().backup(player);
+                }
+            }
+            case SLOT_PANIC -> {
+                if (guis.allowed(player, Permissions.PANIC)) {
+                    plugin.actions().togglePanic(player);
+                    guis.openMain(player);
+                }
+            }
             default -> {
                 // status/info/filler: no action
             }
@@ -150,8 +178,7 @@ public final class MainGui extends AbstractGui {
 
     private void toggleEnabled(Player player) {
         if (plugin.configManager().isEnabled()) {
-            plugin.configManager().setEnabled(false);
-            plugin.messages().send(player, "general.disabled-now");
+            plugin.actions().disable(player);
             guis.openMain(player);
             return;
         }
@@ -161,57 +188,9 @@ public final class MainGui extends AbstractGui {
         if (plugin.configManager().safety().backupBeforeEnable()) {
             info.add("&aA full safety backup will be taken first.");
         }
-        info.add("&7Vanilla playerdata is never touched.");
+        info.add("&7Your playerdata files are never rewritten.");
         guis.openConfirm(player, "&2Enable separation?", info,
-                p -> enableWithBackup(p),
+                p -> plugin.actions().enable(p, () -> guis.openMain(p)),
                 p -> guis.openMain(p));
-    }
-
-    private void enableWithBackup(Player player) {
-        plugin.platform().scheduler().runAsync(() -> {
-            if (plugin.configManager().safety().backupBeforeEnable()) {
-                try {
-                    Path path = plugin.backups().createFullBackup();
-                    plugin.messages().send(player, "backup.before-enable",
-                            MessageManager.p("path", path.toString()));
-                } catch (Exception e) {
-                    plugin.messages().send(player, "backup.failed",
-                            MessageManager.p("error", String.valueOf(e.getMessage())));
-                    // Do not enable if the requested safety backup failed.
-                    return;
-                }
-            }
-            plugin.configManager().setEnabled(true);
-            // Baseline tracking for everyone already online so the first world
-            // change after enabling saves to the right group.
-            plugin.switchService().initTrackingForOnline();
-            plugin.messages().send(player, "general.enabled-now");
-            guis.openMain(player);
-        });
-    }
-
-    private void togglePanic(Player player) {
-        boolean now = !plugin.configManager().isPanic();
-        plugin.configManager().setPanic(now);
-        if (!now) {
-            // Resuming: re-baseline tracking from players' current worlds.
-            plugin.switchService().initTrackingForOnline();
-        }
-        plugin.messages().send(player, now ? "panic.enabled" : "panic.disabled");
-        guis.openMain(player);
-    }
-
-    private void doBackup(Player player) {
-        plugin.messages().send(player, "backup.starting");
-        plugin.platform().scheduler().runAsync(() -> {
-            try {
-                Path path = plugin.backups().createFullBackup();
-                plugin.messages().send(player, "backup.done",
-                        MessageManager.p("path", path.toString()));
-            } catch (Exception e) {
-                plugin.messages().send(player, "backup.failed",
-                        MessageManager.p("error", String.valueOf(e.getMessage())));
-            }
-        });
     }
 }

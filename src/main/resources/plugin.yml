@@ -5,9 +5,8 @@ api-version: '1.21'
 folia-supported: true
 authors: [center2055]
 description: >-
-  Safe, opt-in alternative to per-world inventory separation. Does absolutely
-  nothing until an admin explicitly enables and configures isolation. Never edits
-  vanilla playerdata, never deletes saved inventory data automatically.
+  Separate inventories per world or group of worlds. Does nothing until you
+  isolate a world, and never deletes a saved inventory.
 website: https://github.com/center2055/SafeWorldsInventory
 
 commands:
@@ -15,13 +14,14 @@ commands:
     description: SafeWorldsInventory administration command.
     usage: |
       /swi - open the admin GUI
-      /swi status | panic | reload | backup | worlds
+      /swi status | enable | disable | panic | reload | backup | worlds
+      /swi tp <world>
       /swi createworld <name> <environment> <type>
-      /swi deleteworld <name>
-      /swi isolate <world> <group> [--confirm]
+      /swi deleteworld <name> [confirm]
+      /swi isolate <world> <group> <empty|clone>
       /swi unisolate <world>
       /swi group create|delete|assign|unassign ...
-      /swi restore <player> <group> <backup-id>
+      /swi restore <player> <group> [backup-id] [confirm]
       /swi debug <player>
     aliases: [safeworldsinventory, safeworlds, safeinv]
     permission: safeworldsinventory.gui
@@ -40,11 +40,12 @@ permissions:
       safeworldsinventory.restore: true
       safeworldsinventory.panic: true
       safeworldsinventory.debug: true
+      safeworldsinventory.settings: true
   safeworldsinventory.gui:
-    description: Open the SafeWorldsInventory GUI and run /swi, /swi status.
+    description: Needed for /swi itself. Open the GUI and see the status.
     default: op
   safeworldsinventory.worlds:
-    description: List worlds and their inventory groups.
+    description: List worlds and teleport to them.
     default: op
   safeworldsinventory.createworld:
     description: Create new worlds.
@@ -66,4 +67,7 @@ permissions:
     default: op
   safeworldsinventory.debug:
     description: View debug information for a player.
+    default: op
+  safeworldsinventory.settings:
+    description: Switch separation on and off, change settings, reload, take full backups.
     default: op

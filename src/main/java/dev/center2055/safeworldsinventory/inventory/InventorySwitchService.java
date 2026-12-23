@@ -4,36 +4,35 @@ import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
 import dev.center2055.safeworldsinventory.config.ConfigManager;
 import dev.center2055.safeworldsinventory.config.FirstEntryBehavior;
 import dev.center2055.safeworldsinventory.config.MessageManager;
-import dev.center2055.safeworldsinventory.config.SafetySettings;
 import dev.center2055.safeworldsinventory.config.SeparationSettings;
 import dev.center2055.safeworldsinventory.group.WorldGroupService;
 import dev.center2055.safeworldsinventory.platform.PlatformScheduler;
+import dev.center2055.safeworldsinventory.state.LiveGroup;
 import dev.center2055.safeworldsinventory.state.PlayerState;
 import dev.center2055.safeworldsinventory.state.PlayerStateStorage;
 import dev.center2055.safeworldsinventory.state.StateStorageException;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 
 /**
- * The switching engine. Decides when a player crosses an inventory-group
- * boundary and performs the save-old / load-new sequence on the correct thread,
- * always failing closed (never clearing a live inventory) when anything goes
- * wrong.
+ * The switching engine. Everything funnels through {@link #sync}: compare the group the player's
+ * inventory belongs to ({@link LiveGroup}) with the group of the world they are in, and if they
+ * differ, save the old group and load the new one. If anything goes wrong the player keeps what
+ * they have.
  *
- * <p>Group resolution: a world's mapped group only counts if it is "armed"
- * (its effective first-entry behaviour is EMPTY or CLONE_CURRENT). A group still
- * set to REQUIRE_ADMIN_CHOICE resolves to the default group, so isolation is
- * completely inert until an admin explicitly arms it in the GUI.
- *
- * <p>{@code lastGroup} is the single source of truth for which group a player's
- * live inventory currently represents. Join, world-change, teleport and respawn
- * all funnel through {@link #ensureGroup}, which naturally de-duplicates events.
+ * <p>A mapped group only counts once it is "armed", meaning its first-entry behaviour is EMPTY or
+ * CLONE_CURRENT. Until an admin has made that choice its worlds behave like the default group.
  */
 public final class InventorySwitchService {
 
@@ -43,14 +42,15 @@ public final class InventorySwitchService {
     private final WorldGroupService groups;
     private final PlayerStateStorage storage;
     private final PlatformScheduler scheduler;
+    private final LiveGroup liveGroup;
 
-    /** The group each online player's live inventory currently represents. */
-    private final Map<UUID, String> lastGroup = new ConcurrentHashMap<>();
+    /** Guards against a switch triggering another one, e.g. through a plugin reacting to it. */
+    private final Set<UUID> switching = ConcurrentHashMap.newKeySet();
 
-    /** Players with an in-flight transition, to prevent overlap. */
-    private final java.util.Set<UUID> transitioning = ConcurrentHashMap.newKeySet();
+    /** Where players stood just before they changed worlds; only filled while locations are separated. */
+    private final Map<UUID, Location> departures = new ConcurrentHashMap<>();
 
-    /** Last successful load time per player, for /swi debug. */
+    /** Last successful load per player, for /swi debug. */
     private final Map<UUID, Long> lastLoad = new ConcurrentHashMap<>();
 
     public InventorySwitchService(SafeWorldsInventoryPlugin plugin, ConfigManager config,
@@ -62,355 +62,262 @@ public final class InventorySwitchService {
         this.groups = groups;
         this.storage = storage;
         this.scheduler = scheduler;
+        this.liveGroup = new LiveGroup(plugin);
     }
 
     // ----- group resolution -------------------------------------------------
 
-    /**
-     * The group a world resolves to for switching purposes. Un-armed
-     * (REQUIRE_ADMIN_CHOICE) groups resolve to the default group.
-     */
+    /** The group a world resolves to for switching purposes; un-armed groups count as default. */
     public String resolveGroup(String worldName) {
-        String g = groups.groupForWorld(worldName);
-        if (g.equals(groups.defaultGroup())) {
-            return g;
+        String group = groups.groupForWorld(worldName);
+        if (group.equals(groups.defaultGroup())
+                || config.firstEntryFor(group) == FirstEntryBehavior.REQUIRE_ADMIN_CHOICE) {
+            return groups.defaultGroup();
         }
-        FirstEntryBehavior behavior = config.firstEntryFor(g);
-        return behavior == FirstEntryBehavior.REQUIRE_ADMIN_CHOICE ? groups.defaultGroup() : g;
+        return group;
     }
-
-    public String resolveGroup(World world) {
-        return world != null ? resolveGroup(world.getName()) : groups.defaultGroup();
-    }
-
-    // ----- event entry points ----------------------------------------------
 
     /**
-     * Set a player's tracked group to their current world WITHOUT loading or
-     * applying anything. Used when the plugin is enabled or resumed from panic
-     * mid-session, so a later world change saves to the correct old group instead
-     * of contaminating the default group.
+     * The group the inventory a player is carrying belongs to. Must be called on the player's
+     * owning thread.
      */
-    public void initTracking(Player player) {
-        lastGroup.put(player.getUniqueId(), resolveGroup(player.getWorld()));
+    public String liveGroupOf(Player player) {
+        String tagged = liveGroup.get(player);
+        if (tagged != null) {
+            return tagged;
+        }
+        // Never tagged: new to the plugin, or last seen under 1.0.0. If this group already has saved
+        // data, 1.0.0 switched the player into it. Either way nothing old is loaded over what they have.
+        String here = resolveGroup(player.getWorld().getName());
+        return storage.hasState(player.getUniqueId(), here) ? here : groups.defaultGroup();
     }
 
-    /** Initialise tracking for every online player (mid-session enable/resume). */
-    public void initTrackingForOnline() {
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            initTracking(player);
-        }
-    }
+    // ----- entry points -----------------------------------------------------
 
-    /** Player joined: initialise tracking; load isolated data if it exists. */
-    public void handleJoin(Player player) {
-        if (!config.isActive()) {
-            return;
-        }
+    /**
+     * Make the player's inventory match the world they are in. Safe to call at any time on the
+     * player's owning thread; does nothing if it already matches.
+     */
+    public void sync(Player player) {
         UUID id = player.getUniqueId();
-        scheduler.runAtEntity(player, () -> {
-            String group = resolveGroup(player.getWorld());
-            lastGroup.put(id, group);
-            // Default group: vanilla playerdata is authoritative on join -- never
-            // overwrite the just-restored inventory. Only an isolated group with
-            // existing saved data is applied (idempotent with vanilla).
-            if (group.equals(groups.defaultGroup())) {
-                return;
-            }
-            if (!transitioning.add(id)) {
-                return;
-            }
-            try {
-                PlayerState target = storage.load(id, group);
-                if (target != null) {
-                    applyState(player, target);
-                    lastLoad.put(id, System.currentTimeMillis());
-                }
-                // No saved data -> keep the vanilla-restored inventory; do not write.
-            } catch (StateStorageException e) {
-                failClosed(player, "loading your inventory on join", e);
-            } finally {
-                transitioning.remove(id);
-            }
-        }, () -> {
-        });
-    }
-
-    /** Player changed world (or was teleported across worlds). */
-    public void handleWorldChange(Player player) {
-        if (!config.isActive()) {
+        Location left = departures.remove(id);
+        // A dead player is switched once they respawn: their items are gone or about to drop.
+        if (!config.isActive() || player.isDead() || !switching.add(id)) {
             return;
         }
-        UUID id = player.getUniqueId();
-        scheduler.runAtEntity(player, () -> ensureGroup(player, resolveGroup(player.getWorld())),
-                () -> {
-                });
-    }
-
-    /** Player respawned (possibly into a different world/group). */
-    public void handleRespawn(Player player) {
-        if (!config.isActive()) {
-            return;
-        }
-        // One tick later so the respawn location/world is settled.
-        scheduler.runAtEntityLater(player,
-                () -> ensureGroup(player, resolveGroup(player.getWorld())),
-                () -> {
-                }, 1L);
-    }
-
-    /** Player quit: save their current state to their current group. */
-    public void handleQuit(Player player) {
-        if (!config.isActive() || !config.storage().autosaveOnQuit()) {
-            lastGroup.remove(player.getUniqueId());
-            lastLoad.remove(player.getUniqueId());
-            return;
-        }
-        UUID id = player.getUniqueId();
-        String group = lastGroup.getOrDefault(id, resolveGroup(player.getWorld()));
-        // Quit events already run on the player's owning thread (main on Paper,
-        // region on Folia), so capture synchronously here.
         try {
-            saveCurrent(player, group);
-        } catch (StateStorageException e) {
-            plugin.getLogger().log(Level.SEVERE,
-                    "Failed to save inventory on quit for " + player.getName()
-                            + " (group " + group + ")", e);
-        } catch (RuntimeException e) {
-            // e.g. a wrong-thread access on Folia; never let it break the quit.
-            plugin.getLogger().log(Level.SEVERE,
-                    "Unexpected error saving inventory on quit for " + player.getName(), e);
+            String live = liveGroupOf(player);
+            String wanted = resolveGroup(player.getWorld().getName());
+            if (live.equals(wanted)) {
+                liveGroup.set(player, live);
+            } else {
+                transition(player, live, wanted, left);
+            }
+        } catch (RuntimeException unexpected) {
+            failClosed(player, "switching inventories", unexpected);
         } finally {
-            lastGroup.remove(id);
+            switching.remove(id);
+        }
+    }
+
+    /** Re-check every online player, e.g. after a world was isolated or the plugin was enabled. */
+    public void syncAllOnline() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            scheduler.runAtEntity(player, () -> sync(player), () -> {
+            });
+        }
+    }
+
+    /** Remember where a player stood before leaving a world, or forget it with null. */
+    public void rememberDeparture(Player player, Location from) {
+        if (from == null) {
+            departures.remove(player.getUniqueId());
+        } else if (config.separation().location() && config.isActive()) {
+            departures.put(player.getUniqueId(), from.clone());
+        }
+    }
+
+    /**
+     * Save the player's current state on quit. The server's own playerdata stays authoritative for
+     * whoever rejoins; this keeps the plugin's copy (and its backups) current.
+     */
+    public void handleQuit(Player player) {
+        UUID id = player.getUniqueId();
+        try {
+            if (config.isActive() && config.storage().autosaveOnQuit()) {
+                saveCurrent(player);
+            }
+        } catch (StateStorageException | RuntimeException e) {
+            plugin.getLogger().log(Level.SEVERE, "Failed to save " + player.getName() + "'s inventory on quit", e);
+        } finally {
+            departures.remove(id);
             lastLoad.remove(id);
         }
     }
 
-    /**
-     * Best-effort save of all online players (plugin disable). On Paper this runs
-     * synchronously on the main thread. On Folia, per-entity capture during
-     * disable is not reliably schedulable, so we only save players we can reach
-     * on the current thread and log the rest.
-     */
+    /** Save everyone when the plugin is disabled. */
     public void saveAllOnline() {
-        if (!config.isActive() || !config.storage().saveOnPluginDisable()) {
+        // On Folia the regions have already stopped, and the server saves the inventories itself.
+        if (scheduler.isFolia() || !config.isActive() || !config.storage().saveOnPluginDisable()) {
             return;
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
-            String group = lastGroup.getOrDefault(player.getUniqueId(), resolveGroup(player.getWorld()));
             try {
-                saveCurrent(player, group);
-            } catch (StateStorageException e) {
+                saveCurrent(player);
+            } catch (StateStorageException | RuntimeException e) {
                 plugin.getLogger().log(Level.SEVERE,
-                        "Failed to save inventory on disable for " + player.getName(), e);
-            } catch (IllegalStateException threadError) {
-                // Folia: wrong thread to touch this entity during disable.
-                plugin.getLogger().warning("Could not save " + player.getName()
-                        + " on disable (Folia threading). Relying on quit-save instead.");
+                        "Failed to save " + player.getName() + "'s inventory on disable", e);
             }
         }
     }
 
-    // ----- core transition --------------------------------------------------
+    // ----- the switch -------------------------------------------------------
 
-    /**
-     * Ensure the player's live inventory represents {@code newGroup}. If it
-     * currently represents a different group, save the old group and load the
-     * new one. Must be called on the player's owning thread.
-     */
-    private void ensureGroup(Player player, String newGroup) {
-        UUID id = player.getUniqueId();
-        String oldGroup = lastGroup.getOrDefault(id, groups.defaultGroup());
-        if (oldGroup.equals(newGroup)) {
-            // Keep tracking accurate even when nothing changes.
-            lastGroup.put(id, newGroup);
-            return;
-        }
-        if (!transitioning.add(id)) {
-            plugin.getLogger().warning("Skipping overlapping inventory transition for "
-                    + player.getName() + " (" + oldGroup + " -> " + newGroup + ")");
-            return;
-        }
-        try {
-            doTransition(player, oldGroup, newGroup);
-        } catch (RuntimeException unexpected) {
-            failClosed(player, "switching inventories", unexpected);
-        } finally {
-            transitioning.remove(id);
-        }
-    }
-
-    private void doTransition(Player player, String oldGroup, String newGroup) {
+    private void transition(Player player, String from, String to, Location left) {
         UUID id = player.getUniqueId();
         SeparationSettings sep = config.separation();
-        SafetySettings safety = config.safety();
 
-        // 1. Save current (old) state. Fail closed on error.
+        // 1. Save what the player has. If that fails, nothing else happens.
+        List<ItemStack> overflow = sep.inventory() ? LooseItems.tuckAway(player) : List.of();
+        PlayerState current;
         try {
-            PlayerState current = PlayerState.capture(player, oldGroup, sep, plugin.versionString());
-            storage.save(id, oldGroup, current, sep, safety);
+            boolean leftThatGroup = left != null && left.getWorld() != null
+                    && resolveGroup(left.getWorld().getName()).equals(from);
+            current = PlayerState.capture(player, from, sep, plugin.versionString(), leftThatGroup ? left : null);
+            current.setOverflow(overflow);
+            storage.save(id, from, current, sep, config.safety());
         } catch (StateStorageException e) {
+            LooseItems.giveBack(player, overflow);
             failClosed(player, "saving your previous inventory", e);
-            return; // do NOT load the target; keep current items
-        }
-
-        // 2. Load target state.
-        PlayerState target;
-        try {
-            target = storage.load(id, newGroup);
-        } catch (StateStorageException e) {
-            failClosed(player, "loading your inventory", e);
-            return; // keep current items
-        }
-
-        if (target != null) {
-            applyState(player, target);
-            lastGroup.put(id, newGroup);
-            lastLoad.put(id, System.currentTimeMillis());
-            debugLog("Switched " + player.getName() + ": " + oldGroup + " -> " + newGroup
-                    + " (loaded saved state)");
             return;
         }
 
-        // 3. First entry into an armed group (behaviour is EMPTY or CLONE_CURRENT;
-        //    REQUIRE_ADMIN_CHOICE groups never resolve here).
-        FirstEntryBehavior behavior = config.firstEntryFor(newGroup);
-        switch (behavior) {
-            case EMPTY -> {
-                PlayerState empty = PlayerState.empty(id, player.getName(), newGroup, sep,
-                        plugin.versionString(), player.getWorld().getName());
-                applyState(player, empty);
-                try {
-                    storage.save(id, newGroup, empty, sep, safety);
-                } catch (StateStorageException e) {
-                    plugin.getLogger().warning("Could not persist initial empty state for "
-                            + player.getName() + "/" + newGroup + ": " + e.getMessage());
-                }
-                lastGroup.put(id, newGroup);
-                debugLog("First entry (EMPTY) " + player.getName() + " -> " + newGroup);
-            }
-            case CLONE_CURRENT -> {
-                // Keep the current inventory visible; persist a copy as the new
-                // group's starting state. Nothing the player sees changes.
-                try {
-                    PlayerState clone = PlayerState.capture(player, newGroup, sep, plugin.versionString());
-                    storage.save(id, newGroup, clone, sep, safety);
-                } catch (StateStorageException e) {
-                    plugin.getLogger().warning("Could not clone state for "
-                            + player.getName() + "/" + newGroup + ": " + e.getMessage());
-                }
-                lastGroup.put(id, newGroup);
-                debugLog("First entry (CLONE_CURRENT) " + player.getName() + " -> " + newGroup);
-            }
-            case REQUIRE_ADMIN_CHOICE -> {
-                // Should not happen (resolveGroup screens these out), but stay safe.
-                lastGroup.put(id, newGroup);
-                plugin.getLogger().info("Group " + newGroup
-                        + " is not armed (REQUIRE_ADMIN_CHOICE); keeping current inventory for "
-                        + player.getName());
-            }
-        }
-    }
-
-    private void saveCurrent(Player player, String group) throws StateStorageException {
-        PlayerState current = PlayerState.capture(player, group, config.separation(),
-                plugin.versionString());
-        storage.save(player.getUniqueId(), group, current, config.separation(), config.safety());
-    }
-
-    private void applyState(Player player, PlayerState state) {
+        // 2. Find what they should have.
+        PlayerState target;
         try {
-            state.applyTo(player, config.separation());
-        } catch (RuntimeException e) {
-            // Applying a successfully-loaded state should not normally fail; if it
-            // does we log loudly but the player keeps whatever they have.
-            plugin.getLogger().log(Level.SEVERE,
-                    "Error applying inventory state to " + player.getName()
-                            + "; their items were not cleared.", e);
+            target = storage.load(id, to);
+        } catch (StateStorageException e) {
+            LooseItems.giveBack(player, overflow);
+            failClosed(player, "loading your inventory", e);
+            return;
         }
+        boolean firstEntry = target == null;
+        boolean keep = false;
+        if (firstEntry) {
+            // The default group is never armed, so it only starts empty if that is the global default.
+            keep = config.firstEntryFor(to) != FirstEntryBehavior.EMPTY;
+            target = keep
+                    ? PlayerState.capture(player, to, sep, plugin.versionString(), null)
+                    : PlayerState.empty(id, player.getName(), to, sep, plugin.versionString(),
+                            player.getWorld().getName());
+        }
+
+        // 3. Hand it over. If that fails half way, put back what they had.
+        try {
+            if (!keep) {
+                target.applyTo(player, sep);
+            }
+        } catch (RuntimeException e) {
+            current.applyTo(player, sep);
+            failClosed(player, "applying your inventory", e);
+            return;
+        }
+        liveGroup.set(player, to);
+        lastLoad.put(id, System.currentTimeMillis());
+
+        if (firstEntry) {
+            try {
+                storage.save(id, to, target, sep, config.safety());
+            } catch (StateStorageException e) {
+                plugin.getLogger().warning("Could not save the initial state of " + player.getName() + "/" + to
+                        + ": " + e.getMessage());
+            }
+        }
+        if (left != null) {
+            Location back = target.locationIn(player.getWorld(), sep);
+            if (back != null) {
+                // Next tick: the teleport that brought the player here has to finish first.
+                scheduler.runAtEntityLater(player, () -> player.teleportAsync(back), () -> {
+                }, 1L);
+            }
+        }
+        // Another plugin may have moved the player on while this was running.
+        scheduler.runAtEntityLater(player, () -> sync(player), () -> {
+        }, 1L);
+        if (config.isDebug()) {
+            plugin.getLogger().info("[debug] " + player.getName() + ": " + from + " -> " + to
+                    + (firstEntry ? " (first entry, " + config.firstEntryFor(to) + ")" : ""));
+        }
+    }
+
+    private void saveCurrent(Player player) throws StateStorageException {
+        String group = liveGroupOf(player);
+        SeparationSettings sep = config.separation();
+        boolean atHome = resolveGroup(player.getWorld().getName()).equals(group);
+        storage.save(player.getUniqueId(), group,
+                PlayerState.capture(player, group, sep, plugin.versionString(), atHome ? player.getLocation() : null),
+                sep, config.safety());
     }
 
     // ----- fail-closed handling ---------------------------------------------
 
     private void failClosed(Player player, String action, Throwable error) {
-        plugin.getLogger().log(Level.SEVERE,
-                "SafeWorldsInventory failed while " + action + " for " + player.getName()
-                        + ". The player's current inventory was KEPT (fail-closed).", error);
-        try {
-            messages.send(player, "switching.error-fail-closed");
-        } catch (RuntimeException ignored) {
-            // Messaging must never mask the real error.
-        }
-        if (config.safety().disableSwitchingOnStorageError() && !config.isPanic()) {
+        plugin.getLogger().log(Level.SEVERE, "Failed while " + action + " (" + player.getName()
+                + "). Their current inventory was KEPT.", error);
+        messages.send(player, "switching.error-fail-closed");
+        boolean suspend = config.safety().disableSwitchingOnStorageError() && !config.isPanic();
+        if (suspend) {
             config.setPanic(true);
-            plugin.getLogger().severe("Panic mode auto-enabled due to a storage error. "
-                    + "Inventory switching is suspended. No data was deleted. "
-                    + "Investigate, then run /swi panic to resume.");
-            try {
-                messages.send(player, "switching.storage-error-disabled");
-            } catch (RuntimeException ignored) {
-                // ignore
-            }
+            plugin.getLogger().severe("Panic mode enabled because of this error: inventory switching is suspended. "
+                    + "No data was deleted. Fix the cause, then run /swi panic to resume.");
         }
-    }
-
-    private void debugLog(String msg) {
-        if (config.isDebug()) {
-            plugin.getLogger().info("[debug] " + msg);
+        for (Player admin : Bukkit.getOnlinePlayers()) {
+            if (admin.hasPermission("safeworldsinventory.panic")) {
+                messages.send(admin, suspend ? "switching.admin-alert-panic" : "switching.admin-alert",
+                        MessageManager.p("player", player.getName()));
+            }
         }
     }
 
     // ----- admin restore ----------------------------------------------------
 
-    public enum RestoreOutcome { OK, NO_BACKUP, ERROR }
+    /** LIVE: handed to the player now. STORED: they get it when they next enter the group. */
+    public enum RestoreOutcome { LIVE, STORED, NO_BACKUP, ERROR }
 
     /**
-     * Restore a saved backup onto an online player. The pre-restore live state is
-     * itself saved first (and thus rolled into a backup), so a restore is always
-     * reversible. Runs on the player's owning thread.
+     * Restore a saved backup for an online player. If they are currently using that group they get
+     * it right away, otherwise only the group's saved state is replaced and what they are carrying
+     * is left alone. The replaced state is backed up first, so a restore can be undone.
      */
-    public void restore(Player player, String group, String backupId,
-                        java.util.function.Consumer<RestoreOutcome> callback) {
+    public void restore(Player player, String group, String backupId, Consumer<RestoreOutcome> callback) {
         UUID id = player.getUniqueId();
-        SeparationSettings sep = config.separation();
-        SafetySettings safety = config.safety();
         scheduler.runAtEntity(player, () -> {
             try {
-                PlayerState backup = storage.loadBackup(id, group, backupId);
-                if (backup == null) {
+                String text = storage.readBackup(id, group, backupId);
+                if (text == null) {
                     callback.accept(RestoreOutcome.NO_BACKUP);
                     return;
                 }
-                // 1. Snapshot the current live state (rolls the old file to backup).
-                storage.save(id, group, PlayerState.capture(player, group, sep, plugin.versionString()),
-                        sep, safety);
-                // 2. Apply the requested backup.
-                backup.applyTo(player, sep);
-                // 3. Persist the restored state (captured live, so the empty-guard passes).
-                storage.save(id, group, PlayerState.capture(player, group, sep, plugin.versionString()),
-                        sep, safety);
-                lastGroup.put(id, group);
-                lastLoad.put(id, System.currentTimeMillis());
-                callback.accept(RestoreOutcome.OK);
-            } catch (Exception e) {
+                PlayerState backup = PlayerStateStorage.parse(text); // refuse damaged backups up front
+                boolean live = liveGroupOf(player).equals(group);
+                if (live) {
+                    LooseItems.giveBack(player, LooseItems.tuckAway(player));
+                    saveCurrent(player);
+                }
+                storage.replace(id, group, text, config.safety());
+                if (live) {
+                    backup.applyTo(player, config.separation());
+                    lastLoad.put(id, System.currentTimeMillis());
+                }
+                callback.accept(live ? RestoreOutcome.LIVE : RestoreOutcome.STORED);
+            } catch (StateStorageException | RuntimeException e) {
                 plugin.getLogger().log(Level.SEVERE, "Restore failed for " + player.getName(), e);
                 callback.accept(RestoreOutcome.ERROR);
             }
         }, () -> callback.accept(RestoreOutcome.ERROR));
     }
 
-    // ----- accessors for debug/status ---------------------------------------
-
-    public String currentGroupOf(Player player) {
-        return lastGroup.getOrDefault(player.getUniqueId(), resolveGroup(player.getWorld()));
-    }
-
     public long lastLoadTime(UUID id) {
         return lastLoad.getOrDefault(id, 0L);
-    }
-
-    public void forget(UUID id) {
-        lastGroup.remove(id);
-        lastLoad.remove(id);
     }
 }

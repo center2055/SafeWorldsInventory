@@ -5,7 +5,7 @@
 # With `enabled: false` (the default) the plugin is completely passive:
 #   - no inventories are changed
 #   - no worlds are isolated
-#   - no vanilla playerdata is touched
+#   - nothing is written to any player
 #   - no imports / migrations happen
 # Inventory separation only begins after an admin enables the plugin AND
 # isolates at least one world. Every setting below is also editable from
@@ -56,9 +56,9 @@ separate:
   saturation: true
   potion-effects: true
   gamemode: true
-  # Advanced: only restores a position WITHIN the same world (never teleports
-  # across worlds). Off by default because per-world spawn separation cannot be
-  # done safely via world-change events.
+  # Send players back to where they last stood when they return to a world. Only
+  # within that world. Also applies when another plugin teleports them there, so
+  # leave it off if you use warps or homes into isolated worlds.
   location: false
 
 first-entry-behavior:
@@ -78,14 +78,12 @@ safety:
   max-backups-per-player-group: 10
   refuse-suspicious-empty-overwrite: true
   disable-switching-on-storage-error: true
-  keep-data-on-unisolate: true
-  keep-data-on-group-delete: true
-  require-gui-confirmation: true
 
+# Creating and deleting worlds. Not available on Folia, which cannot do either
+# while it is running.
 world-management:
   allow-world-create: true
   allow-world-delete: true
-  unload-world-before-delete: true
   refuse-delete-if-players-inside: true
   refuse-delete-default-worlds: true
   protected-worlds:
@@ -94,9 +92,6 @@ world-management:
     - "world_the_end"
 
 storage:
-  type: "yaml"
-  # Future-ready: a sqlite backend can be added later without changing the
-  # on-disk YAML layout described in the documentation.
   autosave-on-quit: true
   save-on-plugin-disable: true
 

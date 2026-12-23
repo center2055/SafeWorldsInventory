@@ -1,11 +1,14 @@
 package dev.center2055.safeworldsinventory.util;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 
 /**
  * Helpers for crash-safe, atomic file writes.
@@ -16,6 +19,9 @@ import java.nio.file.StandardCopyOption;
  * original file is left untouched and the temp file is simply discarded.
  */
 public final class AtomicFiles {
+
+    /** Appears in the name of every temporary file, so backups can skip them. */
+    public static final String TEMP_MARKER = ".tmp-";
 
     private AtomicFiles() {
     }
@@ -35,9 +41,16 @@ public final class AtomicFiles {
         }
         // Temp file lives in the same directory so the move stays on one filesystem.
         Path tmp = (parent != null ? parent : Path.of("."))
-                .resolve(target.getFileName().toString() + ".tmp-" + Long.toHexString(System.nanoTime()));
+                .resolve(target.getFileName().toString() + TEMP_MARKER + Long.toHexString(System.nanoTime()));
         try {
-            Files.write(tmp, content.getBytes(StandardCharsets.UTF_8));
+            try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+                while (bytes.hasRemaining()) {
+                    out.write(bytes);
+                }
+                // Without this a power cut right after the move could leave an empty file behind.
+                out.force(true);
+            }
             try {
                 Files.move(tmp, target,
                         StandardCopyOption.REPLACE_EXISTING,

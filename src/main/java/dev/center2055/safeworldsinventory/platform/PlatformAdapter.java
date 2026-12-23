@@ -25,7 +25,7 @@ public final class PlatformAdapter {
 
     /** A human-readable platform name for status output. */
     public String platformName() {
-        return folia ? "Folia" : "Paper/Bukkit";
+        return folia ? "Folia" : "Paper";
     }
 
     public PlatformScheduler scheduler() {

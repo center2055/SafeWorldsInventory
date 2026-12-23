@@ -1,6 +1,7 @@
 package dev.center2055.safeworldsinventory;
 
 import dev.center2055.safeworldsinventory.backup.BackupService;
+import dev.center2055.safeworldsinventory.command.AdminActions;
 import dev.center2055.safeworldsinventory.command.AdminCommand;
 import dev.center2055.safeworldsinventory.config.ConfigManager;
 import dev.center2055.safeworldsinventory.config.MessageManager;
@@ -8,14 +9,16 @@ import dev.center2055.safeworldsinventory.gui.ChatInputManager;
 import dev.center2055.safeworldsinventory.gui.GuiManager;
 import dev.center2055.safeworldsinventory.group.WorldGroupService;
 import dev.center2055.safeworldsinventory.inventory.InventorySwitchService;
+import dev.center2055.safeworldsinventory.listener.FoliaWorldWatcher;
 import dev.center2055.safeworldsinventory.listener.InventorySwitchListener;
-import dev.center2055.safeworldsinventory.listener.PlayerLifecycleListener;
 import dev.center2055.safeworldsinventory.platform.PlatformAdapter;
 import dev.center2055.safeworldsinventory.state.PlayerStateStorage;
 import dev.center2055.safeworldsinventory.world.WorldManagementService;
 import org.bukkit.Bukkit;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.File;
 
 /**
  * SafeWorldsInventory entry point.
@@ -35,16 +38,18 @@ public final class SafeWorldsInventoryPlugin extends JavaPlugin {
     private BackupService backups;
     private WorldManagementService worldManagement;
     private InventorySwitchService switchService;
+    private AdminActions actions;
     private GuiManager guis;
     private ChatInputManager chatInput;
-    private String versionString = "1.0.0";
+    private String versionString;
 
     @Override
     public void onEnable() {
-        this.versionString = resolveVersion();
+        this.versionString = getPluginMeta().getVersion();
 
         // Configuration + messages (write defaults on first run).
-        this.configManager = new ConfigManager(this);
+        this.configManager = new ConfigManager(new File(getDataFolder(), "config.yml"),
+                () -> getResource("config.yml"), getLogger());
         this.configManager.load();
         this.messages = new MessageManager(this);
         this.messages.load();
@@ -54,15 +59,19 @@ public final class SafeWorldsInventoryPlugin extends JavaPlugin {
         this.worldGroups = new WorldGroupService(configManager);
         this.storage = new PlayerStateStorage(this);
         this.backups = new BackupService(this);
-        this.worldManagement = new WorldManagementService(this, configManager, platform.scheduler(), backups);
+        this.worldManagement = new WorldManagementService(this, configManager, platform.scheduler(), backups,
+                worldGroups);
         this.switchService = new InventorySwitchService(this, configManager, messages, worldGroups,
                 storage, platform.scheduler());
+        this.actions = new AdminActions(this);
         this.guis = new GuiManager(this);
         this.chatInput = new ChatInputManager(this);
 
         // Listeners.
         Bukkit.getPluginManager().registerEvents(new InventorySwitchListener(switchService), this);
-        Bukkit.getPluginManager().registerEvents(new PlayerLifecycleListener(switchService), this);
+        if (platform.isFolia()) {
+            Bukkit.getPluginManager().registerEvents(new FoliaWorldWatcher(this, switchService), this);
+        }
         Bukkit.getPluginManager().registerEvents(guis, this);
         Bukkit.getPluginManager().registerEvents(chatInput, this);
 
@@ -79,15 +88,15 @@ public final class SafeWorldsInventoryPlugin extends JavaPlugin {
         // Re-load any worlds this plugin created previously (on the global thread).
         platform.scheduler().runGlobal(worldManagement::loadRecordedWorlds);
 
-        // If reloaded mid-session, initialise tracking for already-online players
-        // WITHOUT applying any stored data (their live inventory is authoritative).
-        if (configManager.isActive()) {
-            switchService.initTrackingForOnline();
-        }
+        // Players are only online here after a /reload.
+        switchService.syncAllOnline();
 
         getLogger().info("SafeWorldsInventory " + versionString + " enabled on "
                 + platform.platformName() + ".");
-        if (configManager.isEnabled()) {
+        if (configManager.brokenReason() != null) {
+            getLogger().severe("config.yml could not be read, so the plugin stays passive and will not change the "
+                    + "file. Fix it, then run /swi reload.");
+        } else if (configManager.isEnabled()) {
             getLogger().info("Inventory separation is ENABLED"
                     + (configManager.isPanic() ? " but PANIC mode is active (passive)." : "."));
         } else {
@@ -109,14 +118,6 @@ public final class SafeWorldsInventoryPlugin extends JavaPlugin {
             chatInput.clear();
         }
         getLogger().info("SafeWorldsInventory disabled.");
-    }
-
-    private String resolveVersion() {
-        try {
-            return getPluginMeta().getVersion();
-        } catch (Throwable t) {
-            return "1.0.0";
-        }
     }
 
     // ----- accessors --------------------------------------------------------
@@ -151,6 +152,10 @@ public final class SafeWorldsInventoryPlugin extends JavaPlugin {
 
     public InventorySwitchService switchService() {
         return switchService;
+    }
+
+    public AdminActions actions() {
+        return actions;
     }
 
     public GuiManager guis() {

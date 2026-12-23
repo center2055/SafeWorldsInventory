@@ -1,6 +1,7 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.ConfigManager;
 import dev.center2055.safeworldsinventory.config.FirstEntryBehavior;
 import dev.center2055.safeworldsinventory.util.Text;
@@ -102,19 +103,19 @@ public final class SettingsGui extends AbstractGui {
     }
 
     private void renderSeparated() {
-        bool("separate.inventory", "Inventory", false, true, "Main inventory contents (36 slots).");
-        bool("separate.armor", "Armor", false, true, "Worn armor pieces.");
-        bool("separate.offhand", "Offhand", false, true, "Offhand (shield) slot.");
-        bool("separate.selected-slot", "Selected hotbar slot", false, true, "Which hotbar slot is selected.");
-        bool("separate.ender-chest", "Ender chest", false, true, "Ender chest contents (27 slots).");
-        bool("separate.xp", "XP", false, true, "Experience level and progress.");
-        bool("separate.health", "Health", false, true, "Player health. Off by default.");
-        bool("separate.hunger", "Hunger", false, true, "Food level. Off by default.");
-        bool("separate.saturation", "Saturation", false, true, "Hidden saturation. Off by default.");
-        bool("separate.potion-effects", "Potion effects", false, true, "Active potion effects. Off by default.");
-        bool("separate.gamemode", "Gamemode", false, true, "Game mode per group. Off by default.");
-        bool("separate.location", "Location", false, true,
-                "Teleport to last group location. Advanced; off by default.");
+        separated("separate.inventory", "Inventory", "Main inventory contents (36 slots).");
+        separated("separate.armor", "Armor", "Worn armor pieces.");
+        separated("separate.offhand", "Offhand", "Offhand (shield) slot.");
+        separated("separate.selected-slot", "Selected hotbar slot", "Which hotbar slot is selected.");
+        separated("separate.ender-chest", "Ender chest", "Ender chest contents (27 slots).");
+        separated("separate.xp", "XP", "Experience level and progress.");
+        separated("separate.health", "Health", "Player health.");
+        separated("separate.hunger", "Hunger", "Food level.");
+        separated("separate.saturation", "Saturation", "Hidden saturation.");
+        separated("separate.potion-effects", "Potion effects", "Active potion effects.");
+        separated("separate.gamemode", "Gamemode", "Game mode per group.");
+        separated("separate.location", "Location",
+                "Return to where you last stood in that world. Off by default.");
     }
 
     private void renderSafety() {
@@ -130,12 +131,6 @@ public final class SettingsGui extends AbstractGui {
                 "Refuse to overwrite real saved data with a synthetic empty state.");
         boolSafe("safety.disable-switching-on-storage-error", "Panic on storage error",
                 "Auto-enable panic mode if a save/load error occurs.");
-        boolSafe("safety.keep-data-on-unisolate", "Keep data on unisolate",
-                "Never delete saved data when reverting isolation.");
-        boolSafe("safety.keep-data-on-group-delete", "Keep data on group delete",
-                "Never delete saved data when deleting a group mapping.");
-        boolSafe("safety.require-gui-confirmation", "Require GUI confirmation",
-                "Require confirmation screens for risky actions.");
         intSetting("safety.max-backups-per-player-group", "Max backups per player/group",
                 0, 100, "How many rolling per-player, per-group backups to keep.");
     }
@@ -169,8 +164,6 @@ public final class SettingsGui extends AbstractGui {
                 "Whether worlds can be created.");
         boolPlain("world-management.allow-world-delete", "Allow world deletion",
                 "Whether worlds can be deleted.");
-        boolSafe("world-management.unload-world-before-delete", "Unload before delete",
-                "Unload a world before deleting its folder. Recommended.");
         boolSafe("world-management.refuse-delete-if-players-inside", "Refuse delete if players inside",
                 "Refuse to delete a world that still has players.");
         boolSafe("world-management.refuse-delete-default-worlds", "Refuse delete default worlds",
@@ -179,10 +172,6 @@ public final class SettingsGui extends AbstractGui {
     }
 
     private void renderStorageDebug() {
-        int typeSlot = CONTENT_SLOTS[cursor++];
-        set(typeSlot, item(Material.NAME_TAG, "&7Storage type: &f" + config().storage().type(),
-                "&7Currently only 'yaml' is supported.",
-                "&7(SQLite is future-ready.)"));
         boolSafe("storage.autosave-on-quit", "Autosave on quit",
                 "Save a player's group state when they quit.");
         boolSafe("storage.save-on-plugin-disable", "Save on disable",
@@ -192,9 +181,9 @@ public final class SettingsGui extends AbstractGui {
 
     // ----- setting renderers ------------------------------------------------
 
-    /** Separation toggle: applied immediately, no confirmation. */
-    private void bool(String path, String label, boolean saferTrue, boolean confirmIfActive, String help) {
-        renderBool(path, label, saferTrue, false, help);
+    /** Separation toggle: asks for confirmation while worlds are isolated. */
+    private void separated(String path, String label, String help) {
+        renderBool(path, label, false, true, help);
     }
 
     /** Safety toggle: warns when lowered below its (true) default. */
@@ -209,7 +198,7 @@ public final class SettingsGui extends AbstractGui {
 
     private void renderBool(String path, String label, boolean saferTrue, boolean confirmIfActive, String help) {
         int slot = CONTENT_SLOTS[cursor++];
-        boolean value = config().getBoolean(path, false);
+        boolean value = config().getBoolean(path);
         set(slot, item(value ? Material.LIME_DYE : Material.GRAY_DYE,
                 (value ? "&a" : "&c") + label + ": " + (value ? "ON" : "OFF"),
                 "&7" + help,
@@ -234,7 +223,10 @@ public final class SettingsGui extends AbstractGui {
                 List<String> info = new ArrayList<>();
                 info.add("&7Isolation is currently ACTIVE.");
                 info.add("&7Changing '" + label + "' only affects FUTURE saves/loads.");
-                info.add("&7It will not reset or destroy any current player values.");
+                info.add("&7Players keep what they are holding right now.");
+                if (!newValue) {
+                    info.add("&eFrom then on it is shared between all worlds.");
+                }
                 guis.openConfirm(p, "&2Change while active?", info,
                         pp -> apply.run(),
                         pp -> guis.openSettingsCategory(pp, category));
@@ -246,7 +238,7 @@ public final class SettingsGui extends AbstractGui {
 
     private void intSetting(String path, String label, int min, int max, String help) {
         int slot = CONTENT_SLOTS[cursor++];
-        int value = config().getInt(path, min);
+        int value = config().getInt(path);
         set(slot, item(Material.PAPER, "&a" + label + ": &f" + value,
                 "&7" + help,
                 "",
@@ -292,7 +284,7 @@ public final class SettingsGui extends AbstractGui {
                             list.add(input);
                             msg(p, "&aAdded '" + input + "' to protected worlds.");
                         }
-                        config().set("world-management.protected-worlds", list);
+                        config().setProtectedWorlds(list);
                         guis.openSettingsCategory(p, Category.WORLD_MANAGEMENT);
                     },
                     () -> guis.openSettingsCategory(p, Category.WORLD_MANAGEMENT));
@@ -325,7 +317,7 @@ public final class SettingsGui extends AbstractGui {
     @Override
     public void onClick(InventoryClickEvent event) {
         Consumer<InventoryClickEvent> action = actions.get(event.getSlot());
-        if (action != null) {
+        if (action != null && guis.allowed((Player) event.getWhoClicked(), Permissions.SETTINGS)) {
             action.accept(event);
         }
     }

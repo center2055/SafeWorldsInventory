@@ -3,51 +3,48 @@ plugins {
 }
 
 group = "dev.center2055"
-version = "1.0.0"
+version = "1.1.0"
 
-java {
-    toolchain {
-        languageVersion.set(JavaLanguageVersion.of(21))
-    }
-}
+// Compile against the oldest supported API so one jar runs on 1.21.1 through 26.x.
+// Check against the newest API with:  ./gradlew compileJava -PapiTarget=latest
+val latest = (findProperty("apiTarget") ?: "oldest") == "latest"
 
 repositories {
     mavenCentral()
-    // Paper / Folia API. The Folia regionized schedulers live in the Paper API jar,
-    // so we can compile a single artifact that runs on BOTH Paper and Folia.
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
 dependencies {
-    // compileOnly: the server provides the API at runtime. We bundle nothing.
-    // No NMS, no ProtocolLib, no shaded libraries.
-    compileOnly("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
+    // Provided by the server; nothing is bundled. The Folia schedulers are part of the Paper API.
+    val api = if (latest) "io.papermc.paper:paper-api:26.4.1.build.85-alpha"
+              else "io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT"
+    compileOnly(api)
+
+    testImplementation(api)
+    testImplementation(platform("org.junit:junit-bom:5.13.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-tasks {
-    processResources {
-        // Inject the project version into plugin.yml's ${version} token.
-        val props = mapOf("version" to project.version.toString())
-        inputs.properties(props)
-        filteringCharset = "UTF-8"
-        filesMatching("plugin.yml") {
-            expand(props)
-        }
-    }
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    // Java 21 bytecode runs on every supported server. The 26.x API jars are Java 25 class files,
+    // so checking against them needs release 25.
+    options.release.set(if (latest) 25 else 21)
+    options.compilerArgs.add("-Xlint:all,-processing,-serial,-options,-classfile")
+}
 
-    compileJava {
-        options.encoding = "UTF-8"
-        // Compile for Java 21 bytecode.
-        options.release.set(21)
-    }
+tasks.processResources {
+    val props = mapOf("version" to project.version.toString())
+    inputs.properties(props)
+    filteringCharset = "UTF-8"
+    filesMatching("plugin.yml") { expand(props) }
+}
 
-    jar {
-        archiveBaseName.set("SafeWorldsInventory")
-        archiveClassifier.set("")
-    }
+tasks.jar {
+    archiveBaseName.set("SafeWorldsInventory")
+}
 
-    // Keep the default `build` producing a single, dependency-free plugin jar.
-    build {
-        dependsOn(jar)
-    }
+tasks.test {
+    useJUnitPlatform()
 }

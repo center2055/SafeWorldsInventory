@@ -1,6 +1,7 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.MessageManager;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -77,7 +78,7 @@ public final class WorldListGui extends AbstractGui {
             lore.add("&eMapped to '" + mappedGroup + "' but NOT armed");
             lore.add("&e(first-entry = REQUIRE_ADMIN_CHOICE).");
         }
-        lore.add("&7Players: &f" + w.getPlayers().size());
+        lore.add("&7Players: &f" + w.getPlayerCount());
         lore.add("");
         lore.add("&eClick to manage this world.");
         lore.add("&eShift-click to teleport here.");
@@ -107,13 +108,11 @@ public final class WorldListGui extends AbstractGui {
             return;
         }
         int index = page * PAGE_SIZE + slot;
-        if (slot < PAGE_SIZE && index < worldNames.size()) {
+        if (slot < PAGE_SIZE && index < worldNames.size() && guis.allowed(player, Permissions.WORLDS)) {
             String worldName = worldNames.get(index);
             if (event.getClick().isShiftClick()) {
-                if (plugin.worldManagement().teleportToSpawn(player, worldName)) {
-                    plugin.messages().send(player, "worlds.teleported",
-                            MessageManager.p("world", worldName));
-                }
+                plugin.worldManagement().teleportToSpawn(player, worldName, ok -> plugin.messages().send(player,
+                        ok ? "worlds.teleported" : "worlds.not-found", MessageManager.p("world", worldName)));
             } else {
                 guis.openWorldSettings(player, worldName);
             }

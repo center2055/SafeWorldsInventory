@@ -1,14 +1,13 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import dev.center2055.safeworldsinventory.config.FirstEntryBehavior;
-import dev.center2055.safeworldsinventory.config.MessageManager;
 import dev.center2055.safeworldsinventory.config.SeparationSettings;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -57,7 +56,7 @@ public final class IsolateConfirmGui extends AbstractGui {
     private void render() {
         set(SLOT_INFO, item(Material.MAP, "&eIsolate '" + worldName + "'",
                 "&7Target group: &b" + group,
-                "&7No vanilla playerdata is touched.",
+                "&7Playerdata files are never rewritten.",
                 "&7Saved data is kept if you later revert.",
                 plugin.configManager().isEnabled()
                         ? "&7Plugin is &aENABLED&7."
@@ -76,7 +75,7 @@ public final class IsolateConfirmGui extends AbstractGui {
                 "&eClick to cycle."));
 
         set(SLOT_BACKUP, item(Material.ENDER_CHEST, "&aSafety backup",
-                backupEnabled()
+                plugin.configManager().safety().backupBeforeGroupChange()
                         ? "&aA full backup will be taken on confirm."
                         : "&7Backups before changes are disabled in config."));
 
@@ -85,11 +84,6 @@ public final class IsolateConfirmGui extends AbstractGui {
                 armed ? "&aSwitching will be active." : "&eGroup stays inert until armed."));
         set(SLOT_CANCEL, item(Material.RED_WOOL, "&c&lCANCEL", "&7Nothing happens."));
         fillEmpty();
-    }
-
-    private boolean backupEnabled() {
-        return plugin.configManager().safety().backupBeforeGroupChange()
-                || plugin.configManager().safety().backupBeforeEnable();
     }
 
     private List<String> separatedLore() {
@@ -119,7 +113,7 @@ public final class IsolateConfirmGui extends AbstractGui {
         Player player = (Player) event.getWhoClicked();
         switch (event.getSlot()) {
             case SLOT_FIRSTENTRY -> guis.open(player,
-                    new IsolateConfirmGui(plugin, guis, worldName, group, behavior.next()));
+                    () -> new IsolateConfirmGui(plugin, guis, worldName, group, behavior.next()));
             case SLOT_CONFIRM -> confirm(player);
             case SLOT_CANCEL -> guis.openWorldSettings(player, worldName);
             default -> {
@@ -129,28 +123,9 @@ public final class IsolateConfirmGui extends AbstractGui {
     }
 
     private void confirm(Player player) {
-        plugin.platform().scheduler().runAsync(() -> {
-            if (backupEnabled()) {
-                try {
-                    Path path = plugin.backups().createFullBackup();
-                    plugin.messages().send(player, "backup.before-enable",
-                            MessageManager.p("path", path.toString()));
-                } catch (Exception e) {
-                    plugin.messages().send(player, "backup.failed",
-                            MessageManager.p("error", String.valueOf(e.getMessage())));
-                    return; // do not change mapping if the safety backup failed
-                }
-            }
-            // Arm the group, then map the world to it.
-            plugin.configManager().setFirstEntryFor(group, behavior);
-            plugin.worldGroups().assignWorld(worldName, group);
-            plugin.messages().send(player, "isolate.done",
-                    MessageManager.p("world", worldName, "group", group));
-            if (behavior == FirstEntryBehavior.REQUIRE_ADMIN_CHOICE) {
-                plugin.messages().send(player, "isolate.require-admin-choice",
-                        MessageManager.p("group", group));
-            }
-            guis.openWorldSettings(player, worldName);
-        });
+        if (guis.allowed(player, Permissions.ISOLATE)) {
+            plugin.actions().isolate(player, worldName, group, behavior,
+                    () -> guis.openWorldSettings(player, worldName));
+        }
     }
 }

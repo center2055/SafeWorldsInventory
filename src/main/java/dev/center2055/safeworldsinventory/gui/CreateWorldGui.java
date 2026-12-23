@@ -1,8 +1,7 @@
 package dev.center2055.safeworldsinventory.gui;
 
 import dev.center2055.safeworldsinventory.SafeWorldsInventoryPlugin;
-import dev.center2055.safeworldsinventory.config.MessageManager;
-import dev.center2055.safeworldsinventory.world.WorldManagementService;
+import dev.center2055.safeworldsinventory.command.Permissions;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.WorldType;
@@ -33,9 +32,13 @@ public final class CreateWorldGui extends AbstractGui {
     }
 
     private void render() {
-        if (!plugin.configManager().worldManagement().allowWorldCreate()) {
-            set(13, item(Material.BARRIER, "&cWorld creation disabled",
-                    "&7Enable it in Settings -> World Management."));
+        boolean supported = plugin.worldManagement().isSupported();
+        if (!supported || !plugin.configManager().worldManagement().allowWorldCreate()) {
+            set(13, supported
+                    ? item(Material.BARRIER, "&cWorld creation disabled",
+                            "&7Enable it in Settings -> World Management.")
+                    : item(Material.BARRIER, "&cNot possible on Folia",
+                            "&7Folia cannot create worlds while it is running."));
             set(SLOT_BACK, item(Material.ARROW, "&7Back"));
             actions.put(SLOT_BACK, p -> guis.openMain(p));
             fillEmpty();
@@ -78,39 +81,19 @@ public final class CreateWorldGui extends AbstractGui {
         lore[help.length] = "";
         lore[help.length + 1] = "&eClick, then type a name in chat.";
         set(slot, item(icon, name + " world", java.util.List.of(lore)));
-        actions.put(slot, p -> plugin.chatInput().await(p,
-                "&eType a name for the new &f" + typeLabel + "&e world",
-                input -> create(p, input, env, type, voidWorld),
-                () -> guis.openCreateWorld(p)));
+        actions.put(slot, p -> {
+            if (guis.allowed(p, Permissions.CREATE_WORLD)) {
+                plugin.chatInput().await(p, "&eType a name for the new &f" + typeLabel + "&e world",
+                        input -> create(p, input, env, type, voidWorld),
+                        () -> guis.openCreateWorld(p));
+            }
+        });
     }
 
     private void create(Player player, String name, World.Environment env, WorldType type, boolean voidWorld) {
-        plugin.messages().send(player, "createworld.creating", MessageManager.p(
-                "world", name, "environment", env.name(), "type", voidWorld ? "VOID" : type.name()));
-        plugin.worldManagement().createWorld(name, env, type, voidWorld, outcome -> {
-            switch (outcome.result()) {
-                case OK -> {
-                    plugin.messages().send(player, "createworld.created", MessageManager.p(
-                            "world", name, "group", plugin.worldGroups().defaultGroup()));
-                    guis.openWorldList(player, 0);
-                }
-                case INVALID_NAME -> {
-                    plugin.messages().send(player, "createworld.invalid-name");
-                    guis.openCreateWorld(player);
-                }
-                case EXISTS -> {
-                    plugin.messages().send(player, "createworld.already-exists",
-                            MessageManager.p("world", name));
-                    guis.openCreateWorld(player);
-                }
-                case DISABLED -> plugin.messages().send(player, "createworld.disabled");
-                default -> {
-                    plugin.messages().send(player, "createworld.failed",
-                            MessageManager.p("error", outcome.result() + " " + outcome.detail()));
-                    guis.openCreateWorld(player);
-                }
-            }
-        });
+        if (guis.allowed(player, Permissions.CREATE_WORLD)) {
+            plugin.actions().createWorld(player, name, env, type, voidWorld, () -> guis.openWorldList(player, 0));
+        }
     }
 
     @Override

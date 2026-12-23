@@ -3,6 +3,7 @@ package dev.center2055.safeworldsinventory.platform;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 /**
@@ -32,31 +33,20 @@ public final class PaperScheduler implements PlatformScheduler {
     }
 
     @Override
-    public void runGlobalLater(Runnable task, long delayTicks) {
-        Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(1L, delayTicks));
-    }
-
-    @Override
     public void runAtEntity(Entity entity, Runnable task, Runnable retired) {
         // On Paper everything entity-related happens on the main thread.
-        runGlobal(() -> {
-            if (entity != null && !entity.isValid() && retired != null) {
-                retired.run();
-                return;
-            }
-            task.run();
-        });
+        runGlobal(() -> (isGone(entity) ? retired : task).run());
     }
 
     @Override
     public void runAtEntityLater(Entity entity, Runnable task, Runnable retired, long delayTicks) {
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (entity != null && !entity.isValid() && retired != null) {
-                retired.run();
-                return;
-            }
-            task.run();
-        }, Math.max(1L, delayTicks));
+        Bukkit.getScheduler().runTaskLater(plugin, () -> (isGone(entity) ? retired : task).run(),
+                Math.max(1L, delayTicks));
+    }
+
+    /** isValid() is false for dead players, who are very much still here. */
+    private static boolean isGone(Entity entity) {
+        return entity instanceof Player player ? !player.isOnline() : !entity.isValid();
     }
 
     @Override
@@ -67,10 +57,5 @@ public final class PaperScheduler implements PlatformScheduler {
     @Override
     public void runAsync(Runnable task) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, task);
-    }
-
-    @Override
-    public void runAsyncLater(Runnable task, long delayTicks) {
-        Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, task, Math.max(1L, delayTicks));
     }
 }

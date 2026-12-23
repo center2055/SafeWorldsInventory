@@ -31,14 +31,11 @@ public interface PlatformScheduler {
      */
     void runGlobal(Runnable task);
 
-    /** Run a task on the global/main context after a tick delay. */
-    void runGlobalLater(Runnable task, long delayTicks);
-
     /**
      * Run a task owning the given entity (player). On Folia this is the entity's
      * region thread; the {@code retired} callback runs instead if the entity has
      * been removed (e.g. the player logged off) before the task could execute.
-     * On Paper this is just the main thread and {@code retired} is unused.
+     * On Paper this is the main thread.
      */
     void runAtEntity(Entity entity, Runnable task, Runnable retired);
 
@@ -53,7 +50,4 @@ public interface PlatformScheduler {
 
     /** Run a task off the server threads entirely (no Bukkit world/entity access). */
     void runAsync(Runnable task);
-
-    /** Run an async task after a tick-equivalent delay. */
-    void runAsyncLater(Runnable task, long delayTicks);
 }
